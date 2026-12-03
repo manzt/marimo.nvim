@@ -1,0 +1,49 @@
+-- User options and their defaults.
+
+local M = {}
+
+---@class marimo.Config
+---@field host marimo.Config.Host
+---@field live_edit boolean Send edits as they are made, not only on write or run.
+---@field inline_images boolean Draw PNG output under its cell, where the terminal can.
+---@field decisions table<string, string> Answers to choices a host poses when starting a runtime, by decision id.
+
+---@class marimo.Config.Host
+---@field cmd string[]|fun(file: string): string[] The command that starts a host for a notebook file. A list gets the file appended.
+---@field startup_timeout_ms integer How long to wait for a started host to publish its record.
+
+---@type marimo.Config
+M.defaults = {
+  host = {
+    cmd = { "uvx", "marimo@latest", "edit", "--sandbox", "--headless" },
+    startup_timeout_ms = 180000,
+  },
+  live_edit = true,
+  inline_images = true,
+  decisions = {},
+}
+
+---@type marimo.Config
+M.options = vim.deepcopy(M.defaults)
+
+---@param opts? table
+function M.setup(opts)
+  M.options = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), opts or {})
+  local host = M.options.host
+  vim.validate("host.cmd", host.cmd, { "table", "function" })
+  vim.validate("host.startup_timeout_ms", host.startup_timeout_ms, "number")
+  vim.validate("live_edit", M.options.live_edit, "boolean")
+  vim.validate("inline_images", M.options.inline_images, "boolean")
+  vim.validate("decisions", M.options.decisions, "table")
+end
+
+--- The command that starts a host for `file`.
+---@param file string
+---@return string[]
+function M.host_command(file)
+  local cmd = M.options.host.cmd
+  if type(cmd) == "function" then return cmd(file) end
+  return vim.list_extend(vim.deepcopy(cmd), { file })
+end
+
+return M

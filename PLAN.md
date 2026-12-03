@@ -1,0 +1,257 @@
+# Design
+
+A ground-up Lua implementation. The previous plugin is at the `legacy`
+bookmark (`eb2647c9`) as a behavioural reference; only the three modules
+listed under [What carries over](#what-carries-over) came across.
+
+## Decisions
+
+| Decision | Choice |
+| --- | --- |
+| Starting point | Blank tree and new architecture |
+| Architecture | Elm-style: model, messages, commands, view |
+| Language | Lua only. The plugin ships and runs no Python |
+| Neovim | 0.12 or newer; tested on 0.12.7 and on nightly |
+| Protocol types | Generated in this repo from marimo's OpenAPI document |
+| Transport | `vim.uv` TCP with hand-written HTTP/1.1 and SSE parsers |
+| Rendering | Only what the host protocol delivers. No external renderers; anything that cannot be shown is recorded as a protocol gap |
+| Cell editing | One buffer per cell in a floating editor, as today |
+| Host launch | A configurable command; discovery still reads marimo's `hosts-v1` records |
+
+## The loop
+
+One loop instance runs per attached notebook.
+
+```
+keypress / host event / HTTP reply
+        │  Msg
+        ▼
+   update(model, msg) ──► list of Cmd ──► effects run them, results come back as Msg
+        │
+        └─► view(model, env) ──► Frame ──► ui/ patches Neovim to match
+```
+
+- **Model.** One plain table per notebook: host records, draft text per cell,
+  sync state. Only `update` writes to it, in place.
+- **Msg.** A fact about the outside world, in the past tense, built through a
+  typed constructor in `app/msg.lua`. Its first word says who caused it:
+  `received_` and `lost_` for the host, `got_` for a reply to a request,
+  `invoked_` for a command the user ran, and so on. A message never says what
+  to do about it.
+- **update and Cmd.** `update` changes the model and returns commands. It
+  never calls `vim.api` or `vim.uv`; a test enforces that. A command with an
+  answer carries the constructor of the message to send back.
+- **view and Frame.** `view` derives buffer lines, cell spans, signs, output
+  rows and the modified flag. `ui/` diffs each Frame against the previous one.
+- **Retained results.** When a cell runs again the host removes its previous
+  execution and output before publishing the new one. The model keeps each
+  cell's last completed result apart from the host's records, as marimo's own
+  frontend does, so the old output stays on screen until the new run shows
+  something.
+
+There are no subscriptions. The plan had them for the event stream and for
+timers, but both turned out to be the model sending messages to itself. The
+stream is now one `connect` command that owns its cursor and retries, and the
+edit debounce lives in the cell editor, which reports `paused_editing`.
+
+### Rules
+
+- `ui/` and `effects.lua` never write the model. They receive a Frame or a
+  command and send back messages.
+- Cursor, selection, the open editor, folds and undo stay in Neovim. A handler
+  reads them when the event fires and puts the value in the message.
+- Dispatch is synchronous and non-reentrant. Rendering is coalesced and
+  deferred, because `on_lines` runs under textlock.
+- Cell buffers are written back from their drafts right after every message
+  that did not come from `on_lines`, so a keystroke never reports text that
+  lacks a change the host just made.
+- One exception to purity: `:w` must finish before it returns, so its handler
+  dispatches and then waits until the host has answered.
+
+## Other clients
+
+A browser or an agent can change the notebook while it is attached.
+
+- **Edits go out at each pause, in Insert mode too.** Every edit the host
+  accepts gives the cell a new version, so another client's edit based on
+  older text is refused by the host instead of colliding here.
+- **Changes come in at once, except to the cell being typed in.** That cell
+  catches up when the user leaves Insert mode, runs, or saves.
+- **A conflict is per cell.** A draft that changed the same lines as the host
+  is not sent; the other cells are sent, saved and run as usual. `:w` reports
+  the cell it left out. `:w!` keeps the draft, `:MarimoReload!` takes the
+  host's, and `:MarimoDiff` shows the difference.
+- **A cell another client changed is marked** on its top edge and on the left
+  edge of its new lines, until the user has been on the cell and left it. The
+  loop knows its own changes by the request key the host puts on each event.
+
+## Layout
+
+```
+plugin/marimo.lua        user commands; loads nothing until used
+lua/marimo/
+  init.lua               setup() and the public API
+  config.lua             defaults and validation
+  runtime.lua            the loop
+  launch.lua             find a host, else start one, wait for its record, attach
+  discovery.lua          read and verify hosts-v1 records; list notebooks
+  effects.lua            command interpreters, including the event stream
+
+  app/                   pure
+    model.lua  msg.lua  cmd.lua
+    update.lua           one handler per message
+    remote.lua           host events → mirror of host records
+    drafts.lua           local edits, three-way merge, conflicts
+    sync.lua             when to send edits and saves; acks and rejections
+    freshness.lua        which results are current or outdated
+    view.lua
+
+  protocol/
+    types.lua  routes.lua    generated
+    client.lua               request() and stream() over vim.uv, with the byte parsers
+
+  ui/                    Frame → Neovim
+    notebook.lua  editor.lua  keymaps.lua  images.lua  source_lock.lua
+
+  lib/                   pure helpers
+    text.lua  markdown.lua  html.lua  media.lua
+scripts/codegen.lua      nvim -l scripts/codegen.lua
+protocol/openapi.json    vendored from marimo 53502d58e
+tests/                   nvim -l tests/run.lua
+```
+
+The notebook picker is a window of the plugin's own (`ui/picker.lua`), not `vim.ui.select`, laid out the way mason.nvim lays out its packages, which the user chose over several trees of hosts and projects. The window has one size, a share of the editor's, whatever it shows; a window sized to its content jumped each time a row opened. Under a centered title are two flat lists, each under a heading with a count: "Running", every notebook with a kernel on any host, and "Available", the rest, the latest changed first. A notebook is in one list or the other, never both. Every line sits on one grid: headings at one column, a notebook's marker one step in, and a second column that starts at the same place for every row, reckoned from all the notebooks so that a filter moves nothing. In that column is the notebook's host, named by the directory it serves, with its port only when two hosts serve one directory. A notebook in a project with no directory (marimo's "Open notebooks") carries its host's name like the others.
+
+Hosts have no rows. `<C-f>` narrows both lists to one host, chosen with `vim.ui.select` from every host there is, and a line above the lists says so, as mason's language filter does. Without a filter the line is still there and names the key. That line is the one row a host has: `X` on it stops the host, after a question that gives its name, port and pid. `<Esc>` clears the filter, and closes the menu when there is none. Enter never leaves the menu: on a notebook it shows what is known about it in place, as mason does for a package, with the name bold and below it the file, the kernel, the host, when it changed, and the keys that act on it. One notebook is open at a time. `e` edits the notebook. `s` starts a kernel. A capital loses a kernel and asks first, with the question under the row and a `y` to go on: `X` stops a kernel and `R` restarts one. `?` puts a help page in place of the lists, built as mason's table is: what a key does and then the key, then the markers. The user asked for no prose there. `/` is Vim's own search. A notebook keeps the cursor when it moves from one list to the other.
+
+The menu is live while it is open (`discovery.watch`). Each host's catalog stream stays open, so a kernel that starts, a notebook that is made and a runtime that ends show as the host says them, with no polling. The directory of host records is watched, so a host that starts shows too. A stream that closes is how a host that died without removing its record is noticed: the records are read again, and a host that is still there is tried again with a wait that doubles. A question under a row stays through these redraws. `r` reads the records again and reopens any stream that is waiting to. Closing the menu closes every stream. `launch.lua` still reads a snapshot once, since it only needs to find one notebook.
+
+## Configuration
+
+```lua
+require("marimo").setup({
+  host = {
+    cmd = { "uvx", "marimo@latest", "edit", "--sandbox", "--headless" }, -- file appended, or function(file) -> string[]
+    startup_timeout_ms = 180000,
+  },
+  live_edit = true,
+  inline_images = true,
+})
+```
+
+`marimo edit` publishes its host record whenever it serves in edit mode, so the
+launch command only has to start a host. The plugin matches the new host to the
+file by path, not by process id.
+
+## Rendering
+
+| Media | Shown as |
+| --- | --- |
+| `text/plain`, console text, errors | Text |
+| `image/png`, including figures from `plt.show()` | Inline, cropped to the rows on screen, with the Kitty graphics protocol |
+| `text/html`, `text/markdown` | Generic HTML-to-text projection in Lua (pending, see open questions) |
+| marimo custom elements, Vega-Lite, everything else | A labelled placeholder; `:MarimoOpen` shows it in the host interface |
+
+The notebook says what it is doing in two places. A cell that was asked to run while there is no kernel carries a label on its top edge and the queued sign, from the moment the kernel is asked for until the run is with the host; the view reads `model.pending_run` for this. The notebook's status as a whole is `frame.status`: its connection until it is live, then its kernel (no kernel, starting, ready, running N cells, stopping, failed). It is put in `b:marimo_status` on the notebook's buffer and on each cell's, and `require("marimo").statusline()` wraps it for a statusline, as fugitive does; the plugin takes no screen line of its own for it. While a kernel starts, both show the host's own note in place of "starting" when it sends one (`RuntimeStarting.message`, which marimo fills with "Preparing the environment" and then "Starting the kernel").
+
+### Protocol gaps this exposes
+
+1. A media item carries one representation, with no plain-text or PNG fallback
+   a client can request.
+2. Table data exists only inside frontend element attributes.
+3. Widgets have no current-value record and no operation to set a value.
+4. Vega-Lite arrives as a spec with no raster.
+
+## What carries over
+
+| Old file | What carries over | New home |
+| --- | --- | --- |
+| `lua/marimo/text.lua` | Diff, patch, three-way merge, cursor translation | `lib/text.lua` |
+| `lua/marimo/results.lua` | Freshness rules | `app/freshness.lua` |
+| `lua/marimo/markdown.lua` | Treesitter highlighting and the word wrapper | `lib/markdown.lua` |
+
+`tests/notebook.lua` and the old README are the list of behaviours to
+reproduce. `python/output_text.py` is the reference for which HTML tags the
+projection handles.
+
+## Status
+
+| Phase | Work | State |
+| --- | --- | --- |
+| 1 | Codegen, client, discovery | Done |
+| 2 | Event reducer and freshness | Done |
+| 3 | Runtime, Frame renderer, picker | Done |
+| 4 | Drafts, sync, save, conflicts, add/move/delete | Done |
+| 5 | Run, run stale, run all, status signs, interrupt, input reply | Done; cancelling one run is not |
+| 6 | `:MarimoEdit`, launch config, source lock, decisions | Done |
+| 7 | HTML projection, markdown, inline PNG | Done |
+| 8 | Language server over cells in dependency order | Not started |
+
+Verified by 54 tests (`nvim -l tests/run.lua`), which include driving the
+notebook and cell editor with keys; a clean lua-language-server check; and
+headless runs against a host from a marimo dev checkout covering attach,
+edit, merge, conflict, run, save, restructure, launch and detach.
+
+### Known gaps
+
+- Images: one per cell, PNG only, and no test can check the pixels.
+- Restarting or stopping the runtime, and cancelling one run.
+- The decision prompt and `:MarimoInput` have unit coverage only.
+- The default launch command has not been run against a released marimo.
+
+## Phase 0 findings
+
+- **Transport works.** A `vim.uv` client of about 130 lines decoded chunked
+  event streams and `Content-Length` replies from a host started from a marimo
+  dev checkout, then started a runtime and followed a run to its outputs.
+- **Unknown events arrive.** The host sent `analysis` and `marimo` events that
+  are not in the stable OpenAPI document. The reducer ignores unknown kinds.
+- **Tagged unions type-check.** lua-language-server 3.19.2 narrows on
+  `msg.type == "x"` and rejects unknown tags. It does not flag a malformed
+  table literal, hence constructors only.
+- **The draft echo loop is safe.** `on_lines` fires synchronously inside
+  `nvim_buf_set_lines`, so a flag separates the renderer's writes from user
+  edits. Writing another buffer from `on_lines` fails with `E565`.
+- **Remote edits enter undo history.** Mid-insert, one `u` reverts the user's
+  typing and the remote change together, and so does a remote change written
+  right after Insert mode ends. Remote edits to a cell are therefore held
+  while its editor is in Insert mode, and each is written as an undo step of
+  its own. A later `u` still reverts the other client's change.
+- **`virt_lines_overflow = "wrap"` wraps mid-word** and ignores `linebreak`. It
+  suits console output; markdown keeps its word wrapper.
+- **A Lua-closure `foldexpr` keeps closed folds** across text changes and a
+  forced recompute. It replaces re-creating manual folds.
+
+## Language server
+
+Cells can use a name above the cell that defines it, so a server that reads
+cells in display order reports false errors. The plugin can choose the order
+instead: the LSP notebook model takes a list of cell documents, and the server
+analyses them in the order the client sends.
+
+Tested with ty 0.0.104, using two cells where the first uses `x` and the
+second defines it:
+
+| Order sent | Result for the cell that uses `x` |
+| --- | --- |
+| Display order | ``Name `x` used when not defined`` |
+| Dependency order | No diagnostics; hover shows `Literal[1]` |
+
+ty accepted `marimo://…/cell/<id>.py` as cell URIs, so each cell buffer can be
+a cell document. The order comes from `parents` in the experimental `analysis`
+feature.
+
+Not yet tested:
+
+- Reordering a notebook that is already open (`notebookDocument/didChange`).
+- The Neovim side. Neovim sends `textDocument/didOpen` for attached buffers,
+  but cells must be opened through notebook messages, so the client needs a
+  small shim around the server connection.
+- Cell-private `_` names, dependency cycles, and any server other than ty.
+
+## Open questions
+
+1. What "register" means for host launch. The plan assumes it is the host
+   publishing its discovery record.
+2. Whether generic HTML-to-text projection in Lua is acceptable, with marimo's
+   custom elements left as gaps.

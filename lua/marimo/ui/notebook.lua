@@ -1,0 +1,591 @@
+-- The notebook buffer: one read-only buffer showing every cell.
+--
+-- `draw` makes the buffer match a Frame. Cell source is real text; frame
+-- edges, signs, and output are extmarks. The cell editor floats over it and
+-- lives in `ui/editor.lua`.
+
+local api = vim.api
+local Msg = require("marimo.app.msg")
+local editor = require("marimo.ui.editor")
+local images = require("marimo.ui.images")
+local keymaps = require("marimo.ui.keymaps")
+local text = require("marimo.lib.text")
+local uri = require("marimo.lib.uri")
+
+local M = {}
+
+M.run_label = "▶ Run"
+
+--- How long a key that changes cells waits for the host to answer.
+M.await_ms = 3000
+
+--- How long a cell's source or inputs must have been changed before its
+--- frame says it needs a run. The run that replaces its result is often
+--- queued within moments, and the frame would flash in between.
+M.stale_delay_ms = 200
+
+--- The colour halfway between two, as highlight colour numbers.
+---@param a integer
+---@param b integer
+---@return integer
+local function mix(a, b)
+  local function channel(shift) return math.floor((bit.band(bit.rshift(a, shift), 0xff) + bit.band(bit.rshift(b, shift), 0xff)) / 2) end
+  return bit.bor(bit.lshift(channel(16), 16), bit.lshift(channel(8), 8), channel(0))
+end
+
+--- Define the frame's highlight groups. Each sets a foreground only, so a
+--- frame is drawn on the window's own background. The selected frame takes
+--- the float border's colour without its background, which themes often set
+--- to the float background rather than the editor's.
+---
+--- The frame of a cell that needs a run takes `MarimoStale`: in full when
+--- the cell is selected, and mixed with the plain frame colour when it is not.
+local function define_highlights()
+  local border = api.nvim_get_hl(0, { name = "FloatBorder", link = false })
+  api.nvim_set_hl(0, "MarimoCellBorder", { default = true, link = "NonText" })
+  api.nvim_set_hl(0, "MarimoCellBorderSelected", border.fg and { default = true, fg = border.fg } or { default = true, link = "Function" })
+  api.nvim_set_hl(0, "MarimoRun", { default = true, link = "Special" })
+  api.nvim_set_hl(0, "MarimoStale", { default = true, link = "DiagnosticWarn" })
+  local stale = api.nvim_get_hl(0, { name = "MarimoStale", link = false })
+  local plain = api.nvim_get_hl(0, { name = "MarimoCellBorder", link = false })
+  local full = stale.fg and { default = true, fg = stale.fg, ctermfg = stale.ctermfg } or { default = true, link = "MarimoStale" }
+  local faint = stale.fg and plain.fg and { default = true, fg = mix(stale.fg, plain.fg), ctermfg = stale.ctermfg } or full
+  api.nvim_set_hl(0, "MarimoCellBorderStaleSelected", full)
+  api.nvim_set_hl(0, "MarimoCellBorderStale", faint)
+  api.nvim_set_hl(0, "MarimoChanged", { default = true, link = "DiagnosticInfo" })
+  api.nvim_set_hl(0, "MarimoWaiting", { default = true, link = "DiagnosticInfo" })
+end
+define_highlights()
+api.nvim_create_autocmd("ColorScheme", {
+  group = api.nvim_create_augroup("marimo-highlights", { clear = true }),
+  callback = define_highlights,
+})
+
+local marks = api.nvim_create_namespace("marimo-view")
+local edges = api.nvim_create_namespace("marimo-cell-frames")
+
+---@class marimo.ui.Notebook
+---@field program marimo.Program
+---@field buf integer
+---@field uri string
+---@field frame? marimo.Frame The frame the buffer currently shows.
+---@field selected? string The cell the user is on; its frame is highlighted.
+---@field pause? uv.uv_timer_t Fires when the user stops editing for a moment.
+---@field anchors table<string, integer> The extmark on each cell's first source row.
+---@field editors table<string, marimo.ui.Editor> Cell buffers, by cell id.
+---@field float? marimo.ui.Float The open cell editor.
+---@field stale table<string, true> The cells whose frame says they need a run.
+---@field stale_since table<string, integer> When each cell that will soon say so began to need one, in milliseconds.
+---@field stale_timer? uv.uv_timer_t Redraws when the next such cell is due.
+local Notebook = {}
+Notebook.__index = Notebook
+
+--- Notebooks by buffer, for the decoration provider.
+---@type table<integer, marimo.ui.Notebook>
+local by_buf = setmetatable({}, { __mode = "v" })
+
+--- The cell whose rows include `row`.
+---@param row integer
+---@return marimo.Span?
+function Notebook:at(row)
+  local spans = self.frame and self.frame.spans or {}
+  for _, span in ipairs(spans) do
+    if row >= span.header and row <= span.last then return span end
+  end
+  local last = spans[#spans]
+  if last and row == last.last + 1 then return last end
+end
+
+--- A window showing the notebook: the current one if it does, else any.
+---@return integer?
+function Notebook:window()
+  local current = api.nvim_get_current_win()
+  if api.nvim_win_get_buf(current) == self.buf then return current end
+  return vim.fn.win_findbuf(self.buf)[1]
+end
+
+--- The id of the cell the user is on: the one being edited, else the one
+--- under the cursor.
+---@return string?
+function Notebook:current()
+  if self.float then return self.float.id end
+  local win = self:window()
+  local span = win and self:at(api.nvim_win_get_cursor(win)[1])
+  return span and span.id or self.selected
+end
+
+--- Display cells available for output: the narrowest window, less the frame.
+---@return integer
+function Notebook:width()
+  local width = vim.o.columns
+  for _, win in ipairs(vim.fn.win_findbuf(self.buf)) do
+    local info = vim.fn.getwininfo(win)[1]
+    width = math.min(width, info.width - info.textoff)
+  end
+  return math.max(1, width - 3)
+end
+
+--- Where a row should be after the buffer changes to `future`.
+---@param row integer
+---@param previous marimo.Span[]
+---@param future table<string, marimo.Span>
+---@param line_count integer
+local function carry_row(row, previous, future, line_count)
+  local last = previous[#previous]
+  if last and row == last.last + 1 then return line_count end
+  for _, span in ipairs(previous) do
+    if row >= span.header and row <= span.last then
+      local dest = future[span.id]
+      if dest then
+        if row == span.header then return dest.header end
+        if row >= span.bottom then return dest.bottom + row - span.bottom end
+        return math.min(dest.bottom - 1, dest.first + text.translate(row - span.first, span.lines, dest.lines))
+      end
+      break
+    end
+  end
+  return math.min(row, line_count)
+end
+
+--- The fold level of the line being evaluated, for 'foldexpr'. A string
+--- expression rather than a function value, which only Neovim 0.13 accepts.
+---@return string
+function M.foldexpr()
+  local self = by_buf[api.nvim_get_current_buf()]
+  local span = self and self:at(vim.v.lnum)
+  if not span or vim.v.lnum > span.last then return "0" end
+  return vim.v.lnum == span.header and ">1" or "1"
+end
+
+--- Each cell is one fold, from its top edge to the gap below it.
+---@param win integer
+function Notebook:fold(win)
+  local wo = vim.wo[win][0]
+  wo.foldmethod = "expr"
+  wo.foldexpr = "v:lua.require'marimo.ui.notebook'.foldexpr()"
+  wo.foldtext = [[getline(v:foldstart + 1) . '  ···']]
+  wo.foldminlines = 0
+  wo.foldlevel = 99
+  wo.foldenable = true
+  wo.signcolumn = "yes:1"
+  wo.wrap = false
+  wo.scrolloff = 0
+end
+
+---@param a marimo.Frame?
+---@param b marimo.Frame
+local function same_spans(a, b)
+  if not a or #a.spans ~= #b.spans then return false end
+  for i, span in ipairs(b.spans) do
+    if a.spans[i].id ~= span.id or a.spans[i].last ~= span.last then return false end
+  end
+  return true
+end
+
+--- Make the buffer text match the frame, keeping each window's view on the
+--- same cell and source line.
+---@param frame marimo.Frame
+function Notebook:layout(frame)
+  local old = api.nvim_buf_get_lines(self.buf, 0, -1, false)
+  local hunks = text.hunks(old, frame.lines)
+  -- Moving a blank line between two cells can leave the text identical.
+  if #hunks == 0 and same_spans(self.frame, frame) then return end
+  local previous = self.frame and self.frame.spans or {}
+  local views = {}
+  for _, win in ipairs(vim.fn.win_findbuf(self.buf)) do
+    views[win] = api.nvim_win_call(win, function()
+      local saved = vim.fn.winsaveview()
+      saved.lnum = carry_row(saved.lnum, previous, frame.by_id, #frame.lines)
+      saved.topline = carry_row(saved.topline, previous, frame.by_id, #frame.lines)
+      saved.col = math.min(saved.col, #frame.lines[saved.lnum])
+      return saved
+    end)
+  end
+  vim.bo[self.buf].modifiable = true
+  for i = #hunks, 1, -1 do
+    api.nvim_buf_set_lines(self.buf, hunks[i].start, hunks[i].stop, false, hunks[i].lines)
+  end
+  vim.bo[self.buf].modifiable = false
+  self.frame = frame -- the fold expression reads the new spans
+  for win, saved in pairs(views) do
+    api.nvim_win_call(win, function()
+      vim.wo[win][0].foldmethod = "expr" -- recompute; closed folds stay closed
+      vim.fn.winrestview(saved)
+    end)
+  end
+end
+
+--- The highlight for a cell's frame: its selection, and whether it needs a run.
+---@param id string
+---@return string
+function Notebook:edge(id)
+  local selected = id == self.selected
+  if self.stale[id] then return selected and "MarimoCellBorderStaleSelected" or "MarimoCellBorderStale" end
+  return selected and "MarimoCellBorderSelected" or "MarimoCellBorder"
+end
+
+--- Work out which cells' frames say they need a run now, and come back for the rest.
+---@param frame marimo.Frame
+function Notebook:settle(frame)
+  local now, since, wake = vim.uv.now(), {}, nil
+  self.stale = {}
+  for id, cell in pairs(frame.cells) do
+    if cell.needs_run then
+      since[id] = cell.settling and (self.stale_since[id] or now) or 0
+      local remaining = M.stale_delay_ms - (now - since[id])
+      if remaining > 0 then
+        wake = math.min(wake or remaining, remaining)
+      else
+        self.stale[id] = true
+      end
+    end
+  end
+  self.stale_since = since
+  if wake and not self.stale_timer then
+    self.stale_timer = vim.defer_fn(function()
+      self.stale_timer = nil
+      self.program:render()
+    end, wake)
+  end
+end
+
+--- The chunks for a cell's top edge, with its labels at the right: `changed`
+--- on a cell another client changed, why a cell that was asked to run has not
+--- started, and the Run label on the focused cell.
+--- Labels that do not fit are dropped from the left.
+---@param span marimo.Span
+---@param width integer
+---@param hl string
+---@return marimo.Chunk[] chunks
+---@return integer? label_start The window column where the Run label starts.
+function Notebook:top_edge(span, width, hl)
+  local frame = self.frame --[[@as marimo.Frame]]
+  local cell = frame.cells[span.id]
+  local run = span.id == self.selected and frame.can_run
+  local labels = {} ---@type marimo.Chunk[]
+  if cell.changed then labels[#labels + 1] = { "changed", "MarimoChanged" } end
+  if cell.waiting then labels[#labels + 1] = { cell.waiting, "MarimoWaiting" } end
+  if run then labels[#labels + 1] = { M.run_label, "MarimoRun" } end
+  local strokes
+  while #labels > 0 do
+    strokes = width - 5 - 2 * (#labels - 1) -- the corners, the gap before the labels, and the final stroke
+    for _, label in ipairs(labels) do
+      strokes = strokes - vim.fn.strdisplaywidth(label[1])
+    end
+    if strokes >= 1 then break end
+    table.remove(labels, 1)
+  end
+  if #labels == 0 then return { { "╭" .. ("─"):rep(width - 2) .. "╮", hl } } end
+  local chunks = { { "╭" .. ("─"):rep(strokes) .. " ", hl } }
+  for index, label in ipairs(labels) do
+    if index > 1 then chunks[#chunks + 1] = { "  ", hl } end
+    chunks[#chunks + 1] = label
+  end
+  chunks[#chunks + 1] = { " ─╮", hl }
+  return chunks, run and width - 2 - vim.fn.strdisplaywidth(M.run_label) or nil
+end
+
+--- Whether a mouse position is on the focused cell's Run label.
+---@param mouse table From `getmousepos()`.
+---@return boolean
+function Notebook:run_hit(mouse)
+  local frame = self.frame
+  local span = frame and frame.by_id[self.selected or ""]
+  if not span or mouse.line ~= span.header or mouse.winid == 0 or api.nvim_win_get_buf(mouse.winid) ~= self.buf then
+    return false
+  end
+  local info = vim.fn.getwininfo(mouse.winid)[1]
+  local width = info.width - info.textoff
+  if width < 4 then return false end
+  local _, start = self:top_edge(span, width, "MarimoCellBorderSelected")
+  local col = mouse.wincol - info.textoff
+  return start ~= nil and col >= start - 1 and col <= width - 2
+end
+
+-- Draw the frame edges at each window's own width, so uneven splits work.
+api.nvim_set_decoration_provider(edges, {
+  on_win = function(_, win, buf, top, bottom)
+    local self = by_buf[buf]
+    local frame = self and self.frame
+    if not frame then return false end
+    images.schedule(self) -- a redraw is the one time an image's place can change
+    local info = vim.fn.getwininfo(win)[1]
+    local width = info.width - info.textoff
+    if width < 4 then return false end
+    local function mark(row, opts)
+      opts.ephemeral = true
+      api.nvim_buf_set_extmark(buf, edges, row - 1, 0, opts)
+    end
+    for _, span in ipairs(frame.spans) do
+      if span.header > bottom + 1 then break end
+      if span.bottom > top then
+        local hl = self:edge(span.id)
+        if span.header > top then
+          mark(span.header, { virt_text = (self:top_edge(span, width, hl)), virt_text_win_col = 0 })
+        end
+        for row = math.max(span.first, top + 1), math.min(span.bottom - 1, bottom + 1) do
+          mark(row, { virt_text = { { "│", hl } }, virt_text_win_col = width - 1 })
+        end
+        if span.bottom <= bottom + 1 then
+          mark(span.bottom, { virt_text = { { "╰" .. ("─"):rep(width - 2) .. "╯", hl } }, virt_text_win_col = 0 })
+        end
+      end
+    end
+    return false
+  end,
+})
+
+--- Place each cell's left edge, sign, and output.
+---@param frame marimo.Frame
+function Notebook:decorate(frame)
+  api.nvim_buf_clear_namespace(self.buf, marks, 0, -1)
+  self.anchors = {}
+  for _, span in ipairs(frame.spans) do
+    local cell = frame.cells[span.id]
+    local edge = self:edge(span.id)
+    for row = span.first, span.bottom - 1 do
+      -- A line another client added or changed shows on the cell's left edge.
+      local theirs = cell.changed and cell.changed[row - span.first + 1]
+      api.nvim_buf_set_extmark(self.buf, marks, row - 1, 0, {
+        virt_text = { { "│ ", theirs and "MarimoChanged" or edge } },
+        virt_text_pos = "inline",
+        right_gravity = false,
+      })
+    end
+    local anchor = { right_gravity = true, priority = 15 }
+    if cell.sign and (cell.waiting or self.stale[span.id] or not cell.settling) then
+      anchor.sign_text, anchor.sign_hl_group = cell.sign[1], cell.sign[2]
+    end
+    self.anchors[span.id] = api.nvim_buf_set_extmark(self.buf, marks, span.first - 1, 0, anchor)
+    local rows = cell.output
+    if cell.image then rows = vim.list_extend(vim.list_slice(rows), images.rows(cell.image)) end
+    api.nvim_buf_set_extmark(self.buf, marks, span.bottom - 1, 0, { virt_lines = rows })
+  end
+end
+
+--- The buffer position of a cell's first source row, for anchoring the editor.
+---@param id string
+---@return integer[]? position Zero-based row and column.
+function Notebook:anchor(id)
+  local mark = self.anchors[id]
+  if not mark then return end
+  local position = api.nvim_buf_get_extmark_by_id(self.buf, marks, mark, {})
+  return #position == 2 and position or nil
+end
+
+--- Put a window's cursor on a cell's top edge.
+---@param id string
+---@param win integer
+function Notebook:select(id, win)
+  local span = self.frame and self.frame.by_id[id]
+  if span and api.nvim_win_is_valid(win) then api.nvim_win_set_cursor(win, { span.header, 0 }) end
+  self:reselect()
+end
+
+--- Scroll a window so a cell's frame, its source, and a row of its output
+--- are in view, for editing it. A cell taller than the window is put at the
+--- window's top. The window's cursor must be on the cell's top edge.
+---@param win integer
+---@param span marimo.Span
+function Notebook:reveal(win, span)
+  api.nvim_win_call(win, function()
+    if vim.fn.foldclosed(span.header) ~= -1 then return end
+    local info = vim.fn.getwininfo(win)[1]
+    local screen = vim.fn.screenpos(win, span.header, 1)
+    if screen.row == 0 then return vim.cmd("normal! zt") end
+    local above = screen.row - info.winrow -- window rows over the cell's top edge
+    local missing = above + math.min(info.height, #span.lines + 3) - info.height
+    if missing > 0 then vim.cmd("normal! " .. math.min(missing, above) .. "\005") end -- CTRL-E
+  end)
+end
+
+--- Highlight the cell the user is now on, if that changed.
+function Notebook:reselect()
+  -- A notebook whose buffer was wiped may be asked late, by a scheduled
+  -- call, and Neovim can have given its buffer number to another notebook.
+  if self.program.stopped or not api.nvim_buf_is_valid(self.buf) then return end
+  local id = self:current()
+  if id == self.selected or not self.frame then return end
+  local left = self.selected
+  self.selected = id
+  self:decorate(self.frame)
+  api.nvim__redraw({ buf = self.buf, valid = false })
+  -- Leaving a cell another client changed is taken as having seen the change.
+  local seen = left and self.frame.cells[left]
+  if seen and seen.changed then self.program:dispatch(Msg.left_cell(left)) end
+end
+
+--- Move the user to a cell: the open editor if there is one, else the cursor.
+---@param id string
+---@param from? string Only if the user is still on this cell.
+function Notebook:focus(id, from)
+  if from and self:current() ~= from then return end
+  if self.float then
+    editor.open(self, id, vim.fn.mode():sub(1, 1) == "i")
+  else
+    local win = self:window()
+    if win then self:select(id, win) end
+    self:reselect()
+  end
+end
+
+--- Tell the loop if the notebook has left the screen: neither it nor a cell
+--- of it is in a window. A cell the user split off is still a view of it.
+function Notebook:left()
+  vim.schedule(function()
+    if self.program.stopped or not api.nvim_buf_is_valid(self.buf) or #vim.fn.win_findbuf(self.buf) > 0 then return end
+    for _, cell in pairs(self.editors) do
+      if api.nvim_buf_is_valid(cell.buf) and #vim.fn.win_findbuf(cell.buf) > 0 then return end
+    end
+    self.program:dispatch(Msg.closed_last_window())
+  end)
+end
+
+--- Wait for a change the user just made to the notebook's cells to be on
+--- screen. Like `:write`, a key that changes cells must not return before
+--- the host has answered, or the keys typed after it would act on the
+--- notebook as it was.
+---@return boolean landed
+function Notebook:landed()
+  local program = self.program
+  local landed = vim.wait(M.await_ms, function() return not program:restructuring() end, 5)
+  program:render()
+  return landed
+end
+
+--- Make the buffer, its marks, and the cell editor match a frame.
+---@param frame marimo.Frame
+function Notebook:draw(frame)
+  if not api.nvim_buf_is_valid(self.buf) then return end
+  self:layout(frame)
+  self.frame = frame
+  self.selected = self:current()
+  self:settle(frame)
+  self:decorate(frame)
+  editor.draw(self, frame)
+  api.nvim__redraw({ buf = self.buf, valid = false })
+  vim.bo[self.buf].modified = frame.modified
+  self:report(frame.status)
+end
+
+--- Say what the notebook is doing where a statusline can read it: on the
+--- notebook's buffer and on each of its cells'.
+---@param status string?
+function Notebook:report(status)
+  local changed = false
+  local bufs = { self.buf }
+  for _, cell in pairs(self.editors) do
+    bufs[#bufs + 1] = cell.buf
+  end
+  for _, buf in ipairs(bufs) do
+    if api.nvim_buf_is_valid(buf) and vim.b[buf].marimo_status ~= status then
+      vim.b[buf].marimo_status = status
+      changed = true
+    end
+  end
+  if changed then vim.cmd.redrawstatus({ bang = true }) end
+end
+
+--- Bring every cell buffer in line with its draft.
+---@param drafts table<string, marimo.Draft>
+function Notebook:sync_editors(drafts) editor.sync(self, drafts) end
+
+--- Fill the location list with cells and open it.
+---@param title string
+---@param items { id: string, text: string }[]
+function Notebook:list(title, items)
+  local entries = {}
+  for _, item in ipairs(items) do
+    local span = self.frame and self.frame.by_id[item.id]
+    if span then entries[#entries + 1] = { bufnr = self.buf, lnum = span.header, col = 1, text = item.text } end
+  end
+  editor.close(self)
+  local win = self:window()
+  if not win then return end
+  vim.fn.setloclist(win, {}, " ", { title = title, items = entries })
+  api.nvim_win_call(win, function() vim.cmd.lopen() end)
+end
+
+--- Delete the notebook buffer, which detaches the notebook.
+function Notebook:close()
+  if not api.nvim_buf_is_valid(self.buf) then return end
+  vim.bo[self.buf].modified = false
+  api.nvim_buf_delete(self.buf, { force = false })
+end
+
+--- Send edits, save, and wait until the host has answered. `:write` must
+--- finish before it returns, so this is the one place the loop is awaited.
+---@param keep? string With `:write!`: the cell whose draft wins over the host's change; "" for every cell.
+function Notebook:save(keep)
+  local program = self.program
+  if keep then program:dispatch(Msg.invoked_keep(keep)) end
+  program:dispatch(Msg.invoked_save())
+  local settled = vim.wait(30000, function() return not program:saving() end, 10)
+  if not settled then error("marimo: timed out waiting for the host to save", 0) end
+  program:render()
+end
+
+---@param program marimo.Program
+---@return marimo.ui.Notebook
+function M.create(program)
+  local book = program.model.book
+  local name = ("marimo://%s/%s"):format(uri.encode(book.host.key), uri.encode(book.id))
+  -- Wiping the only buffer leaves it in place, emptied but still named. Take
+  -- such a leftover over rather than fail on its name.
+  local buf = uri.buffer(name .. "/notebook") or api.nvim_create_buf(true, true)
+  local self = setmetatable({
+    program = program,
+    buf = buf,
+    uri = name,
+    anchors = {},
+    editors = {},
+    stale = {},
+    stale_since = {},
+  }, Notebook)
+  by_buf[buf] = self
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].modifiable = true
+  api.nvim_buf_set_lines(buf, 0, -1, false, {})
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].buftype = "acwrite"
+  vim.bo[buf].bufhidden = "hide"
+  api.nvim_buf_set_name(buf, self.uri .. "/notebook")
+  vim.bo[buf].filetype = "marimo-notebook"
+  vim.bo[buf].syntax = "python"
+  api.nvim_set_current_buf(buf)
+  self:fold(api.nvim_get_current_win())
+  keymaps.notebook(self)
+  -- Until the terminal says it draws images, cells only note that one is there.
+  images.detect(function() program:schedule_render() end)
+
+  local group = api.nvim_create_augroup("marimo-notebook-" .. buf, { clear = true })
+  local function on(event, callback) api.nvim_create_autocmd(event, { group = group, buffer = buf, callback = callback }) end
+  on("BufWriteCmd", function() self:save(vim.v.cmdbang == 1 and "" or nil) end)
+  on("BufWinEnter", function() self:fold(api.nvim_get_current_win()) end)
+  on("WinEnter", function() -- the user is at the notebook, in whichever window of it
+    if self.float and api.nvim_get_current_win() ~= self.float.win then editor.close(self) end
+  end)
+  on("CursorMoved", function() self:reselect() end)
+  on("WinScrolled", function() editor.position(self) end)
+  api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = function() program:schedule_render() end })
+  on("BufWinLeave", function() self:left() end)
+  on("BufWipeout", function()
+    -- First, and whatever else fails: Neovim refuses some of the tidying
+    -- below while it is wiping a buffer, and the session must not outlive
+    -- its notebook.
+    program:stop()
+    pcall(self.report, self, nil)
+    if self.pause and not self.pause:is_closing() then self.pause:close() end
+    pcall(images.clear, self)
+    pcall(editor.close, self)
+    for _, cell in pairs(self.editors) do
+      if api.nvim_buf_is_valid(cell.buf) and not vim.bo[cell.buf].modified then
+        pcall(api.nvim_buf_delete, cell.buf, { force = true })
+      end
+    end
+    pcall(api.nvim_del_augroup_by_id, group)
+  end)
+  return self
+end
+
+return M

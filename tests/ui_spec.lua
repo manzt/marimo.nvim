@@ -1,0 +1,460 @@
+-- The notebook buffer and cell editor, driven with keys. The host is absent:
+-- events are fed straight to the loop, and requests go nowhere.
+local t = require("helpers")
+local Msg = require("marimo.app.msg")
+local client = require("marimo.protocol.client")
+
+local api = vim.api
+
+local function keys(input) api.nvim_feedkeys(api.nvim_replace_termcodes(input, true, false, true), "mx", false) end
+
+local attached ---@type marimo.Program?
+
+--- Attach a notebook with three cells of one, three and one lines.
+---@return marimo.Program
+local function attach()
+  client.stream = function() return { close = function() end } end
+  client.request = function() end
+  -- Wiping every buffer does not always wipe the notebook's (stable keeps
+  -- it when the wipe starts from the editor window), so end the session too.
+  if attached then attached:stop() end
+  vim.cmd("silent! tabonly | silent! only | silent! %bwipeout!")
+  local program = require("marimo.runtime").start(t.book, { live_edit = true, decisions = {}, on_stop = function() end })
+  program:dispatch(Msg.received_events({
+    t.event("cell", t.cell("a", "x = 1", 1)),
+    t.event("cell", t.cell("b", "y = x + 1\nz = y * 2\ny", 1)),
+    t.event("cell", t.cell("c", "z", 1)),
+    t.event("document", t.document({ "a", "b", "c" }, 1)),
+    t.event("ready"),
+  }))
+  program:render()
+  attached = program
+  return program
+end
+
+local function topline(win) return api.nvim_win_call(win, vim.fn.winsaveview).topline end
+
+return {
+  ["the notebook shows each cell's source between blank frame rows"] = function()
+    local nb = attach().ui
+    t.eq({ "", "x = 1", "", "", "", "y = x + 1", "z = y * 2", "y", "", "", "", "z", "", "", "" }, api.nvim_buf_get_lines(nb.buf, 0, -1, false))
+    t.eq("a", nb.selected)
+  end,
+
+  ["j and k select cells, and Enter edits the selected one"] = function()
+    local nb = attach().ui
+    keys("j")
+    t.eq("b", nb.selected)
+    keys("<CR>")
+    t.eq("b", nb.float and nb.float.id)
+    t.eq({ "y = x + 1", "z = y * 2", "y" }, api.nvim_buf_get_lines(0, 0, -1, false))
+    keys("<Esc>")
+    t.eq({ nil, "b" }, { nb.float, nb.selected })
+  end,
+
+  ["a cell re-entered from below is shown from its first line"] = function()
+    local nb = attach().ui
+    keys("<CR>") -- cell a
+    keys("j") -- into cell b, at its first line
+    keys("jj") -- its last line
+    keys("j") -- into cell c, a one-line window
+    t.eq("c", nb.float.id)
+    keys("k") -- back up into cell b, at its last line
+    t.eq({ "b", 3 }, { nb.float.id, api.nvim_win_get_cursor(nb.float.win)[1] })
+    t.eq({ 3, 1 }, { api.nvim_win_get_height(nb.float.win), topline(nb.float.win) }, "all three lines are visible")
+  end,
+
+  ["an image is drawn under its cell, cropped to what is on screen, and swapped without a gap"] = function()
+    local images = require("marimo.ui.images")
+    local real, log = images.terminal, {}
+    images.terminal = {
+      transmit = function(id) log[#log + 1] = { "transmit", id } end,
+      place = function(id, at, crop) log[#log + 1] = { "place", id, at, crop } end,
+      delete = function(id) log[#log + 1] = { "delete", id } end,
+    }
+    images.supported = true
+    local program = attach()
+    local nb = program.ui
+    --- Draw, then sync the images as the redraw would on the next tick.
+    local function draw()
+      log = {}
+      program:render()
+      images.sync(nb)
+    end
+    local function show(png)
+      program:dispatch(Msg.received_events(t.result("a", "x = 1", { mimetype = "image/png", data = png })))
+      draw()
+    end
+    local function kinds() return vim.tbl_map(function(entry) return entry[1] end, log) end
+
+    show(t.png(640, 480))
+    local span, picture = nb.frame.by_id.a, nb.frame.cells.a.image
+    local win = nb:window()
+    local edge = vim.fn.screenpos(win, span.bottom, 1).row
+    local id = log[1][2]
+    t.eq({ "transmit", "place" }, kinds())
+    t.eq({ row = edge + 1, col = log[2][3].col, rows = picture.rows, skip = 0 }, log[2][3])
+    t.eq(nil, log[2][4], "the whole picture, so nothing is cropped")
+    -- The next cell's frame starts below the reserved rows and the gap line.
+    t.eq(edge + picture.rows + 2, vim.fn.screenpos(win, nb.frame.by_id.b.header, 1).row)
+
+    -- Redrawing with nothing moved sends the terminal nothing.
+    nb:reselect()
+    draw()
+    t.eq({}, log)
+
+    -- Scrolled so the frame's bottom edge is off the top and 5 output rows remain.
+    api.nvim_win_set_cursor(win, { span.last, 0 })
+    vim.fn.winrestview({ topline = span.last, topfill = 5 })
+    draw()
+    local info = vim.fn.getwininfo(win)[1]
+    t.eq({ row = info.winrow, col = log[1][3].col, rows = 5, skip = picture.rows - 5 }, log[1][3])
+    t.eq({ y = math.floor(480 * (picture.rows - 5) / picture.rows), h = math.floor(480 * 5 / picture.rows), w = 640 }, log[1][4], "the bottom five rows of the picture")
+
+    -- A new picture is sent and placed before the old one is removed.
+    show(t.png(800, 600))
+    t.eq({ "transmit", "place", "delete" }, kinds())
+    t.eq(id, log[3][2])
+
+    -- Scrolled away entirely, nothing is left on screen.
+    vim.cmd("normal! Gzt")
+    draw()
+    t.eq({ "delete" }, kinds())
+    images.terminal, images.supported = real, false
+  end,
+
+  ["a redraw of the notebook window brings its images up to date"] = function()
+    local images = require("marimo.ui.images")
+    local real, placed = images.terminal, 0
+    images.terminal = { transmit = function() end, place = function() placed = placed + 1 end, delete = function() end }
+    images.supported = true
+    local program = attach()
+    program:dispatch(Msg.received_events(t.result("a", "x = 1", { mimetype = "image/png", data = t.png(640, 480) })))
+    program:render()
+    vim.cmd.redraw()
+    vim.wait(50, function() return placed > 0 end)
+    t.eq(1, placed)
+    images.terminal, images.supported = real, false
+  end,
+
+  ["images are sent again when focus returns, since the terminal may have dropped them"] = function()
+    local images = require("marimo.ui.images")
+    local real, log = images.terminal, {}
+    images.terminal = {
+      transmit = function() log[#log + 1] = "transmit" end,
+      place = function() log[#log + 1] = "place" end,
+      delete = function() log[#log + 1] = "delete" end,
+    }
+    images.supported = true
+    local program = attach()
+    program:dispatch(Msg.received_events(t.result("a", "x = 1", { mimetype = "image/png", data = t.png(640, 480) })))
+    program:render()
+    images.sync(program.ui)
+    log = {}
+    api.nvim_exec_autocmds("FocusGained", {})
+    vim.wait(100, function() return #log >= 3 end)
+    t.eq({ "delete", "transmit", "place" }, log)
+    images.terminal, images.supported = real, false
+  end,
+
+  ["without image support the cell says an image is there"] = function()
+    local images = require("marimo.ui.images")
+    images.supported = false
+    local program = attach()
+    local nb = program.ui
+    program:dispatch(Msg.received_events(t.result("a", "x = 1", { mimetype = "image/png", data = t.png(640, 480) })))
+    program:render()
+    local marks = api.nvim_buf_get_extmarks(nb.buf, api.nvim_get_namespaces()["marimo-view"], { nb.frame.by_id.a.bottom - 1, 0 }, { nb.frame.by_id.a.bottom - 1, -1 }, { details = true })
+    t.eq({ { { "  ‹image›  :MarimoOpen", "Comment" } } }, marks[1][4].virt_lines)
+  end,
+
+  ["a notebook can be attached again after its buffer was wiped as the only buffer"] = function()
+    local first = attach()
+    keys("<CR>") -- with the cell editor open
+    vim.cmd("silent! %bwipeout!")
+    local second = attach() -- must not fail on the leftover buffer's name
+    t.eq({ "", "x = 1", "", "" }, vim.list_slice(api.nvim_buf_get_lines(second.ui.buf, 0, -1, false), 1, 4))
+    assert(first ~= second)
+  end,
+
+  ["typing in a cell is mirrored in the notebook and reaches the draft"] = function()
+    local program = attach()
+    local nb = program.ui
+    keys("<CR>")
+    api.nvim_buf_set_lines(0, 0, 1, false, { "x = 2" })
+    t.eq("x = 2", program.model.drafts.a.text)
+    program:render()
+    t.eq("x = 2", api.nvim_buf_get_lines(nb.buf, 1, 2, false)[1])
+    t.eq(true, vim.bo[nb.buf].modified)
+  end,
+
+  [":w! in a cell keeps its draft over the host's change, and :w does not"] = function()
+    local program = attach()
+    local sent = {}
+    client.request = function(_, request, reply)
+      sent[#sent + 1] = request
+      local version = 2 + #sent
+      local cells = {}
+      for _, change in ipairs(request.body.changes or {}) do
+        cells[change.cell.id] = { etag = change.cell.id .. "-" .. version, version = version, code_fingerprint = "fp" }
+      end
+      local document = t.document({ "a", "b", "c" }, version, request.op ~= "notebook.save")
+      vim.schedule(function() reply({ ok = true, status = 200, data = { document = document, cells = cells } }) end)
+    end
+    keys("<CR>")
+    api.nvim_buf_set_lines(0, 0, 1, false, { "x = 7" })
+    program:dispatch(Msg.received_events({ t.event("cell", t.cell("a", "x = 9", 2)), t.event("document", t.document({ "a", "b", "c" }, 2, false)) }))
+    t.eq(false, pcall(vim.cmd, "silent write"), "the write reports the conflict as an error")
+    t.eq({ "notebook.save" }, vim.tbl_map(function(request) return request.op end, sent), "the draft stays behind")
+    t.eq({ "x = 7", true }, { api.nvim_buf_get_lines(0, 0, 1, false)[1], vim.bo.modified })
+    vim.cmd("silent write!")
+    t.eq("notebook.edit", sent[2].op)
+    t.eq({ "a-2", "x = 7" }, { sent[2].body.changes[1].base_etag, sent[2].body.changes[1].cell.code })
+  end,
+
+  ["a pause while still in Insert mode sends what was typed"] = function()
+    local editor = require("marimo.ui.editor")
+    local pause_ms = editor.pause_ms
+    editor.pause_ms = 10
+    attach()
+    local sent = {}
+    client.request = function(_, request) sent[#sent + 1] = request end
+    keys("<CR>")
+    local mode
+    vim.keymap.set("i", "<F5>", function() -- pause without leaving Insert mode
+      vim.wait(500, function() return #sent > 0 end)
+      mode = vim.fn.mode()
+    end, { buffer = true })
+    keys("Ax<F5>")
+    editor.pause_ms = pause_ms
+    t.eq({ "i", "notebook.edit", "x = 1x" }, { mode, sent[1] and sent[1].op, sent[1] and sent[1].body.changes[1].cell.code })
+  end,
+
+  ["a host change to a cell in Insert mode lands after it, as an undo step of its own"] = function()
+    local program = attach()
+    keys("j")
+    keys("<CR>")
+    local during
+    vim.keymap.set("i", "<F5>", function()
+      program:dispatch(Msg.received_events({ t.event("cell", t.cell("b", "y = x + 100\nz = y * 2\ny", 2)), t.event("document", t.document({ "a", "b", "c" }, 2)) }))
+      during = api.nvim_buf_get_lines(0, 0, -1, false)
+    end, { buffer = true })
+    keys("GA  # mine<F5>")
+    t.eq({ "y = x + 1", "z = y * 2", "y  # mine" }, during, "nothing is written under the cursor")
+    vim.wait(200, function() return program.model.typing == nil end)
+    t.eq({ "y = x + 100", "z = y * 2", "y  # mine" }, api.nvim_buf_get_lines(0, 0, -1, false))
+    keys("u")
+    t.eq({ "y = x + 1", "z = y * 2", "y  # mine" }, api.nvim_buf_get_lines(0, 0, -1, false), "undo takes back the host's change alone")
+    keys("u")
+    t.eq({ "y = x + 1", "z = y * 2", "y" }, api.nvim_buf_get_lines(0, 0, -1, false), "and then the typing")
+  end,
+
+  ["a cell another client changed says so on its top edge until the cursor has been and gone"] = function()
+    local program = attach()
+    local nb = program.ui
+    local function labels()
+      local span = nb.frame.by_id.b
+      return vim.tbl_map(function(chunk) return chunk[1] end, vim.list_slice((nb:top_edge(span, 40, "Edge")), 2))
+    end
+    program:dispatch(Msg.received_events({ t.event("cell", t.cell("b", "y = x + 100\nz = y * 2\ny", 2)), t.event("document", t.document({ "a", "b", "c" }, 2)) }))
+    program:render()
+    t.eq({ "changed", " ─╮" }, labels())
+    keys("j") -- onto the cell
+    program:render()
+    t.eq({ "changed", "  ", "▶ Run", " ─╮" }, labels())
+    keys("j") -- and off it
+    program:render()
+    t.eq({}, labels())
+  end,
+
+  ["a cell waiting for a kernel says so on its top edge, and the status is there for a statusline"] = function()
+    local program = attach()
+    local nb = program.ui
+    local function labels()
+      local span = nb.frame.by_id.b
+      return vim.tbl_map(function(chunk) return chunk[1] end, vim.list_slice((nb:top_edge(span, 60, "Edge")), 2))
+    end
+    t.eq({ "○ no kernel", "[marimo ○ no kernel]" }, { vim.b[nb.buf].marimo_status, require("marimo").statusline() })
+    local asked
+    client.request = function(_, spec, reply) asked = { spec.op, reply } end
+    program:dispatch(Msg.invoked_run_cell("b", false))
+    asked[2]({ ok = false, status = 409, message = "no runtime", problem = { type = "urn:marimo:problem:no-runtime" } })
+    program:render()
+    t.eq({ "runtime.start", { "waiting for kernel", " ─╮" }, "○ starting" }, { asked[1], labels(), vim.b[nb.buf].marimo_status })
+    local starting = { id = "r1", notebook_id = "n1", created_at = "2026-01-02T00:00:00Z", state = { status = "starting", message = "Preparing the environment" } }
+    program:dispatch(Msg.received_events({ t.event("runtime", starting) }))
+    program:render()
+    t.eq({ { "preparing the environment", " ─╮" }, "[marimo ○ preparing the environment]" }, { labels(), require("marimo").statusline() })
+    keys("j<CR>") -- in a cell's own buffer the status is the notebook's
+    t.eq("[marimo ○ preparing the environment]", require("marimo").statusline())
+    local other = api.nvim_create_buf(false, true)
+    t.eq("", api.nvim_buf_call(other, require("marimo").statusline), "and any other buffer has none")
+  end,
+
+  ["a stale cell's frame takes the stale colour, fainter when unfocused, once that has lasted"] = function()
+    local notebook = require("marimo.ui.notebook")
+    local delay = notebook.stale_delay_ms
+    notebook.stale_delay_ms = 30
+    local program = attach()
+    local nb = program.ui
+    local one = { mimetype = "text/plain", data = "1" }
+    program:dispatch(Msg.received_events(t.result("a", "x = 1", one)))
+    program:dispatch(Msg.received_events(t.result("b", "y = x + 1\nz = y * 2\ny", one)))
+    program:render()
+    t.eq({ "MarimoCellBorderSelected", "MarimoCellBorder" }, { nb:edge("a"), nb:edge("b") })
+    program:dispatch(Msg.received_events({ t.event("cell", t.cell("a", "x = 2", 2)), t.event("cell", t.cell("b", "y = 2", 2)) }))
+    program:render()
+    t.eq({ "MarimoCellBorderSelected", "MarimoCellBorder" }, { nb:edge("a"), nb:edge("b") }, "not at once")
+    vim.wait(500, function() return nb.stale.b end)
+    notebook.stale_delay_ms = delay
+    t.eq({ "MarimoCellBorderStaleSelected", "MarimoCellBorderStale" }, { nb:edge("a"), nb:edge("b") })
+    local function fg(name) return api.nvim_get_hl(0, { name = name, link = false }).fg end
+    assert(fg("MarimoCellBorderStale") and fg("MarimoCellBorderStale") ~= fg("MarimoCellBorderStaleSelected"), "the unfocused frame is a fainter colour")
+    t.eq(fg("MarimoStale"), fg("MarimoCellBorderStaleSelected"))
+  end,
+
+  ["o adds a cell below and what is typed next goes into it"] = function()
+    local program = attach()
+    local nb = program.ui
+    local host = t.host(program, client, { "a", "b", "c" })
+    keys("oz = 5<Esc>")
+    local id = host.order[2]
+    t.eq({ 4, "a" }, { #host.order, host.order[1] })
+    t.eq({ id, { "z = 5" } }, { nb.float and nb.float.id, api.nvim_buf_get_lines(0, 0, -1, false) })
+    keys("<Esc>")
+    keys("Oq<Esc>")
+    t.eq(nb.float.id, host.order[2], "O adds above")
+    t.eq(id, host.order[3])
+  end,
+
+  ["dd deletes a cell without asking, u brings it back, and p pastes it"] = function()
+    local program = attach()
+    local nb = program.ui
+    local host = t.host(program, client, { "a", "b", "c" })
+    local function settle() vim.wait(200, function() return false end, 10) program:render() end
+    keys("j") -- cell b
+    keys("dd")
+    settle()
+    t.eq({ "a", "c" }, host.order)
+    t.eq("y = x + 1\nz = y * 2\ny\n", vim.fn.getreg('"'), "its source is in the register, as with a line")
+    keys("u")
+    settle()
+    t.eq({ "a", "b", "c" }, host.order)
+    t.eq({ "y = x + 1", "z = y * 2", "y" }, nb.frame.by_id.b.lines)
+    keys("<C-r>")
+    settle()
+    t.eq({ "a", "c" }, host.order)
+    keys("P")
+    settle()
+    t.eq({ 3, { "y = x + 1", "z = y * 2", "y" } }, { #host.order, nb.frame.by_id[host.order[2]].lines })
+  end,
+
+  ["counts and Visual selections take several cells, and pasting keeps them apart"] = function()
+    local program = attach()
+    local nb = program.ui
+    local host = t.host(program, client, { "a", "b", "c" })
+    local function settle() vim.wait(200, function() return false end, 10) program:render() end
+    keys("2yy")
+    keys("G")
+    keys("k") -- the last cell
+    keys("p")
+    settle()
+    t.eq(5, #host.order)
+    t.eq({ { "x = 1" }, { "y = x + 1", "z = y * 2", "y" } }, { nb.frame.by_id[host.order[4]].lines, nb.frame.by_id[host.order[5]].lines })
+    keys("gg")
+    keys("Vjjjjd") -- from cell a down into cell b
+    settle()
+    t.eq(3, #host.order)
+    t.eq("c", host.order[1])
+    keys("u")
+    settle()
+    t.eq({ "a", "b", "c" }, vim.list_slice(host.order, 1, 3))
+    keys("gg")
+    keys("2]e")
+    settle()
+    t.eq({ "b", "c", "a" }, vim.list_slice(host.order, 1, 3))
+    keys("yiw") -- any other text in the register
+    vim.fn.setreg('"', "import os")
+    keys("p")
+    settle()
+    t.eq({ "import os" }, nb.frame.by_id[host.order[4]].lines, "is pasted as one cell")
+  end,
+
+  ["leaving the editor with a window command closes it, and Enter opens it again"] = function()
+    local nb = attach().ui
+    keys("<CR>")
+    local first = nb.float.win
+    keys("<C-w>w")
+    t.eq({ nil, false, nb.buf }, { nb.float, api.nvim_win_is_valid(first), api.nvim_get_current_buf() })
+    keys("j")
+    keys("<CR>")
+    t.eq({ "b", api.nvim_get_current_win() }, { nb.float.id, nb.float.win })
+  end,
+
+  ["the editor window shows cells and no other buffer"] = function()
+    local nb = attach().ui
+    keys("<CR>")
+    local other = api.nvim_create_buf(true, false)
+    t.eq(false, (pcall(vim.cmd, "buffer " .. other)))
+    t.eq(nb.editors.a.buf, api.nvim_win_get_buf(nb.float.win))
+    keys("j") -- on to the next cell, which the editor itself may show
+    t.eq({ "b", nb.editors.b.buf }, { nb.float.id, api.nvim_win_get_buf(nb.float.win) })
+  end,
+
+  ["the editor opens over the notebook window the user is in"] = function()
+    local nb = attach().ui
+    keys("<CR>")
+    vim.cmd("tab sbuffer " .. nb.buf) -- the editor stays behind, in the first tab
+    t.eq(nb.buf, api.nvim_get_current_buf())
+    keys("j")
+    keys("<CR>")
+    t.eq({ "b", api.nvim_get_current_win(), api.nvim_get_current_tabpage() }, { nb.float.id, nb.float.win, api.nvim_win_get_tabpage(nb.float.parent) })
+    vim.cmd("noautocmd tabprevious") -- to the other window without the notebook noticing
+    keys("<CR>")
+    t.eq({ api.nvim_get_current_win(), api.nvim_get_current_tabpage() }, { nb.float.win, api.nvim_win_get_tabpage(nb.float.parent) })
+    vim.cmd("tabonly")
+  end,
+
+  ["a cell split into a window of its own still leads back to the notebook, and keeps it attached"] = function()
+    local program = attach()
+    local nb = program.ui
+    keys("j")
+    keys("<CR>")
+    vim.cmd("split")
+    local split = api.nvim_get_current_win()
+    keys("<Esc>")
+    t.eq({ nb.buf, "b", nil, true }, { api.nvim_get_current_buf(), nb.selected, nb.float, api.nvim_win_is_valid(split) })
+    api.nvim_set_current_win(split)
+    vim.cmd("only") -- the notebook itself is on screen no longer
+    vim.wait(50, function() return false end, 10)
+    t.eq({ false, true }, { program.stopped == true, api.nvim_buf_is_valid(nb.buf) }, "a cell of it still is")
+    keys("<Esc>")
+    t.eq({ nb.buf, split, "b" }, { api.nvim_get_current_buf(), api.nvim_get_current_win(), nb.selected })
+  end,
+
+  ["a cell removed while the user types in it keeps its window until they stop"] = function()
+    local program = attach()
+    local nb = program.ui
+    keys("<CR>")
+    local win = nb.float.win
+    vim.keymap.set("i", "<F5>", function()
+      program:dispatch(Msg.received_events({ { name = "cell.removed", data = { id = "a" } }, t.event("document", t.document({ "b", "c" }, 2)) }))
+      program:render()
+      t.eq({ true, win }, { api.nvim_win_is_valid(win), api.nvim_get_current_win() }, "still typing in it")
+    end, { buffer = true })
+    keys("A  # one<F5> dd<Esc>")
+    vim.wait(100, function() return false end, 10)
+    program:render()
+    t.eq({ false, nil }, { api.nvim_win_is_valid(win), nb.float and nb.float.id })
+    t.eq({ "x = 1  # one dd", true }, { program.model.drafts.a.text, program.model.drafts.a.orphan }, "the keys went into the draft")
+    t.eq({ "b", "c" }, program.model.doc.order, "and deleted nothing")
+  end,
+
+  ["a host change to an open cell is written into its buffer"] = function()
+    local program = attach()
+    keys("j")
+    keys("<CR>")
+    program:dispatch(Msg.received_events({ t.event("cell", t.cell("b", "y = x + 100\nz = y * 2\ny", 2)), t.event("document", t.document({ "a", "b", "c" }, 2)) }))
+    t.eq("y = x + 100", api.nvim_buf_get_lines(0, 0, 1, false)[1])
+  end,
+}

@@ -1,0 +1,590 @@
+local t = require("helpers")
+local Model = require("marimo.app.model")
+local Msg = require("marimo.app.msg")
+local app = require("marimo.app.update")
+local view = require("marimo.app.view").view
+
+local update = app.update
+
+local function ok(data) return { ok = true, status = 200, data = data } end
+local function problem(kind, extra)
+  return { ok = false, status = 409, message = kind, problem = vim.tbl_extend("force", { type = "urn:marimo:problem:" .. kind }, extra or {}) }
+end
+
+--- Edit cell `a` locally and let the pause send it. Returns the request.
+local function edit(model, code)
+  update(model, Msg.opened_editor("a"))
+  update(model, Msg.changed_draft("a", code))
+  return update(model, Msg.paused_editing())[1]
+end
+
+--- Edit cell `a` and have the host change the same line. Returns the commands
+--- the host's change produced.
+local function conflict(model)
+  update(model, Msg.opened_editor("a"))
+  update(model, Msg.changed_draft("a", "x = 7"))
+  return update(model, Msg.received_events({ t.event("cell", t.cell("a", "x = 9", 2)), t.event("document", t.document({ "a", "b" }, 2, false)) }))
+end
+
+local function kinds(cmds) return vim.tbl_map(function(cmd) return cmd.type end, cmds) end
+
+--- The host's acceptance of an edit to cell `a` at `version`.
+local function accepted(version)
+  return ok({ document = t.document({ "a", "b" }, version, false), cells = { a = { etag = "a-" .. version, version = version, code_fingerprint = "fp" } } })
+end
+
+return {
+  ["every message has a handler, and no handler lacks a message"] = function()
+    local handled = app.handled()
+    table.sort(handled)
+    local messages = vim.tbl_keys(Msg)
+    table.sort(messages)
+    t.eq(messages, handled)
+  end,
+
+  ["a snapshot makes the notebook live and drawable"] = function()
+    local model = t.live()
+    t.eq("live", model.phase)
+    local frame = view(model, { width = 40 })
+    t.eq({ "a", "b" }, vim.tbl_map(function(span) return span.id end, frame.spans))
+    t.eq({ "", "x = 1", "", "", "", "y = x + 1", "y", "", "", "" }, frame.lines)
+  end,
+
+  ["the view does not change the model"] = function()
+    local model = t.live()
+    edit(model, "x = 2")
+    local before = vim.deepcopy(model)
+    view(model, { width = 40 })
+    t.eq(before, model)
+  end,
+
+  ["a figure is an image sized to fit, not text"] = function()
+    local model = t.live()
+    local figure = { mimetype = "application/vnd.marimo+mimebundle", data = vim.json.encode({ ["image/png"] = "data:image/png;base64," .. t.png(640, 480) }) }
+    update(model, Msg.received_events(t.result("a", "x = 1", figure)))
+    local cell = view(model, { width = 62 }).cells.a
+    t.eq({}, cell.output, "no text rows, and no <empty>")
+    t.eq({ png = t.png(640, 480), rows = 14, width = 640, height = 480 }, cell.image)
+    t.eq(3, view(model, { width = 12 }).cells.a.image.rows, "fewer rows where the scaled width would not fit")
+    t.eq("‹image/png›", update(model, Msg.invoked_output("a"))[1].text)
+  end,
+
+  ["a cell keeps showing its last result while it runs again"] = function()
+    local model = t.live()
+    local old, new = { mimetype = "image/png", data = t.png(640, 480) }, { mimetype = "image/png", data = t.png(800, 600) }
+    update(model, Msg.received_events(t.result("a", "x = 1", old)))
+    local function shown() return view(model, { width = 62 }).cells.a end
+
+    -- The host removes the old output and execution before the new one starts.
+    update(model, Msg.received_events({
+      { name = "output.removed", data = { id = "o-a" } },
+      { name = "execution.removed", data = { id = "e-a" } },
+      t.event("execution", { id = "e2", cell_id = "a", runtime_id = "r1", code_fingerprint = "fp:x = 1", created_at = "2", state = { status = "running" } }),
+    }))
+    t.eq({ old.data, "…" }, { shown().image.png, shown().sign[1] }, "the old picture stays, marked as running")
+
+    -- The new execution shows something, and that takes over at once.
+    update(model, Msg.received_events({ t.event("output", { id = "o2", execution_id = "e2", media = new }) }))
+    t.eq(new.data, shown().image.png)
+
+    -- A later run that shows nothing ends with nothing shown.
+    update(model, Msg.received_events({
+      t.event("execution", { id = "e2", cell_id = "a", runtime_id = "r1", code_fingerprint = "fp:x = 1", created_at = "2", state = { status = "completed", outcome = { kind = "succeeded" }, depends_on = {} } }),
+      { name = "output.removed", data = { id = "o2" } },
+      { name = "execution.removed", data = { id = "e2" } },
+      t.event("execution", { id = "e3", cell_id = "a", runtime_id = "r1", code_fingerprint = "fp:x = 1", created_at = "3", state = { status = "completed", outcome = { kind = "succeeded" }, depends_on = {} } }),
+    }))
+    t.eq(nil, shown().image)
+  end,
+
+  ["a figure shown with plt.show() arrives on the console and is still an image"] = function()
+    local model = t.live()
+    local events = t.result("a", "x = 1", nil)
+    events[#events + 1] = t.event("console", { id = "c1", execution_id = "e-a", seq = 0, content = { kind = "media", media = { mimetype = "image/png", data = t.png(640, 480) } } })
+    update(model, Msg.received_events(events))
+    t.eq(t.png(640, 480), view(model, { width = 62 }).cells.a.image.png)
+  end,
+
+  ["a pause sends the edited cell against the version it was based on"] = function()
+    local model = t.live()
+    local request = edit(model, "x = 2")
+    t.eq("notebook.edit", request.op)
+    t.eq({ { kind = "replace_cell", base_etag = "a-1", cell = { id = "a", code = "x = 2", name = "_", config = { disabled = false, hide_code = false } } } }, request.body.changes)
+    t.eq("sending", model.sync.state)
+
+    update(model, request.reply(accepted(2)))
+    t.eq({ "idle", true }, { model.sync.state, model.sync.unsaved })
+    t.eq({ "x = 2", "a-2" }, { model.records.cell.a.code, model.drafts.a.base.etag })
+    t.eq(false, Model.dirty(model, "a"))
+  end,
+
+  ["typing during a request is sent once the request lands"] = function()
+    local model = t.live()
+    local request = edit(model, "x = 2")
+    update(model, Msg.changed_draft("a", "x = 3"))
+    t.eq({}, update(model, Msg.paused_editing()), "nothing is sent while one is in flight")
+    local cmds = update(model, request.reply(accepted(2)))
+    t.eq("x = 3", cmds[1].body.changes[1].cell.code)
+    t.eq("a-2", cmds[1].body.changes[1].base_etag)
+  end,
+
+  ["a run waits for the host to accept local edits"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("a"))
+    update(model, Msg.changed_draft("a", "x = 2"))
+    local cmds = update(model, Msg.invoked_run_cell("a", false))
+    t.eq({ "notebook.edit" }, vim.tbl_map(function(cmd) return cmd.op end, cmds))
+    cmds = update(model, cmds[1].reply(accepted(2)))
+    t.eq("runtime.run", cmds[1].op)
+    t.eq({ { id = "a", etag = "a-2" } }, cmds[1].body.cells)
+  end,
+
+  ["a run starts a runtime when there is none, then runs"] = function()
+    local model = t.live()
+    local run = update(model, Msg.invoked_run_cell("a", false))[1]
+    local start = update(model, run.reply(problem("no-runtime")))[1]
+    t.eq("runtime.start", start.op)
+    t.eq({}, update(model, start.reply(ok({ id = "r1", state = { status = "starting" } }))), "waits while starting")
+    local cmds = update(model, Msg.received_events({ t.event("runtime", { id = "r1", state = { status = "ready" } }) }))
+    t.eq("runtime.run", cmds[1].op)
+    t.eq(nil, model.pending_run)
+    -- A second refusal is reported, not retried forever.
+    t.eq("notify", update(model, cmds[1].reply(problem("no-runtime")))[1].type)
+  end,
+
+  ["a cell asked to run says why it has not started, and the notebook's status follows its kernel"] = function()
+    local model = t.live()
+    local function seen() local frame = view(model, { width = 60 }) return { frame.status, frame.cells.a.waiting, frame.cells.a.sign and frame.cells.a.sign[1], frame.cells.b.waiting } end
+    t.eq({ "○ no kernel", nil, "○" }, seen())
+    local run = update(model, Msg.invoked_run_cell("a", false))[1]
+    local start = update(model, run.reply(problem("no-runtime")))[1]
+    t.eq({ "○ starting", "waiting for kernel", "…" }, seen(), "before the host has said a kernel is on its way")
+    local function runtime(state) return { id = "r1", notebook_id = "n1", created_at = "2026-01-02T00:00:00Z", state = state } end
+    update(model, start.reply(ok(runtime({ status = "starting" }))))
+    t.eq({ "○ starting", "waiting for kernel", "…" }, seen())
+    -- The host says what the kernel is doing as it starts, and that is shown in its place.
+    update(model, Msg.received_events({ t.event("runtime", runtime({ status = "starting", message = "Preparing the environment" })) }))
+    t.eq({ "○ preparing the environment", "preparing the environment", "…" }, seen())
+    update(model, Msg.received_events({ t.event("runtime", runtime({ status = "starting", message = "Starting the kernel" })) }))
+    t.eq({ "○ starting the kernel", "starting the kernel", "…" }, seen())
+    local submit = update(model, Msg.received_events({ t.event("runtime", runtime({ status = "ready" })) }))[1]
+    t.eq({ "● ready" }, { seen()[1], seen()[2] }, "the run has gone to the host")
+    update(model, submit.reply(ok({ id = "run1", state = { status = "queued" }, origin = { kind = "cells", cell_ids = { "a" } } })))
+    t.eq({ "… running 1 cell", nil, "…" }, seen())
+    update(model, Msg.received_events({ t.event("runtime", runtime({ status = "stopping" })) }))
+    t.eq("○ stopping", seen()[1])
+    update(model, Msg.received_events({ t.event("runtime", runtime({ status = "ended", outcome = { kind = "stopped" } })) }))
+    t.eq("○ no kernel", seen()[1])
+    -- A later kernel is the notebook's kernel, not the one that ended.
+    local later = { id = "r2", notebook_id = "n1", created_at = "2026-01-03T00:00:00Z", state = { status = "ended", outcome = { kind = "failed", message = "boom" } } }
+    update(model, Msg.received_events({ t.event("runtime", later) }))
+    t.eq("! kernel failed", seen()[1])
+    update(model, Msg.lost_connection())
+    t.eq("○ reconnecting", seen()[1], "its connection comes before its kernel")
+  end,
+
+  ["a runtime that fails to start ends the wait"] = function()
+    local model = t.live()
+    local run = update(model, Msg.invoked_run_cell("a", false))[1]
+    local start = update(model, run.reply(problem("no-runtime")))[1]
+    update(model, start.reply(ok({ id = "r1", state = { status = "starting" } })))
+    local ended = { id = "r1", state = { status = "ended", outcome = { kind = "failed", message = "no kernel" } } }
+    local cmds = update(model, Msg.received_events({ t.event("runtime", ended) }))
+    t.eq("Runtime did not start: no kernel", cmds[1].text)
+    t.eq(nil, model.pending_run)
+  end,
+
+  ["a host decision is put to the user and its answer reused"] = function()
+    local model = t.live()
+    local run = update(model, Msg.invoked_run_cell("a", false))[1]
+    local start = update(model, run.reply(problem("no-runtime")))[1]
+    local decisions = { { id = "environment", prompt = "Where?", options = { { id = "sandbox", label = "Sandbox" } } } }
+    local choose = update(model, start.reply(problem("decision-required", { decisions = decisions })))[1]
+    t.eq({ "choose", "environment" }, { choose.type, choose.decision })
+    local again = update(model, Msg.chose_option("environment", "sandbox"))[1]
+    t.eq({ decisions = { environment = "sandbox" } }, again.body)
+  end,
+
+  ["advancing after a run moves the user only from the cell that ran"] = function()
+    local model = t.live()
+    local run = update(model, Msg.invoked_run_cell("a", true))[1]
+    local cmds = update(model, run.reply(ok({ id = "run1", state = { status = "queued" }, origin = { kind = "cells", cell_ids = { "a" } } })))
+    t.eq({ { type = "select", id = "b", from = "a" } }, cmds)
+  end,
+
+  ["a host edit to other lines merges into the draft"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("b"))
+    update(model, Msg.changed_draft("b", "y = x + 1\ny  # mine"))
+    update(model, Msg.received_events({ t.event("cell", t.cell("b", "y = x + 100\ny", 2)), t.event("document", t.document({ "a", "b" }, 2)) }))
+    t.eq({ "y = x + 100\ny  # mine", false }, { model.drafts.b.text, model.drafts.b.conflict })
+  end,
+
+  ["a host edit to the same line is a conflict, reported once, that keeps the draft"] = function()
+    local model = t.live()
+    local cmds = conflict(model)
+    t.eq({ "x = 7", true }, { model.drafts.a.text, model.drafts.a.conflict })
+    t.eq({ "notify" }, kinds(cmds))
+    t.eq({}, update(model, Msg.received_events({ t.event("document", t.document({ "a", "b" }, 3, false)) })), "not reported again")
+    t.eq({}, update(model, Msg.paused_editing()), "the draft is not sent")
+    update(model, Msg.invoked_reload("a", true))
+    t.eq({ "x = 9", false }, { model.drafts.a.text, model.drafts.a.conflict })
+  end,
+
+  ["keeping a draft sends it as a change to the host's version"] = function()
+    local model = t.live()
+    conflict(model)
+    update(model, Msg.invoked_keep("b"))
+    t.eq(true, model.drafts.a.conflict, "another cell's conflict is untouched")
+    update(model, Msg.invoked_keep("a"))
+    local change = update(model, Msg.invoked_save())[1].body.changes[1]
+    t.eq({ "a-2", "x = 7" }, { change.base_etag, change.cell.code })
+    update(model, Msg.received_events({ t.event("cell", t.cell("a", "x = 10", 3)) }))
+    t.eq(true, model.drafts.a.conflict, "a later host change to the same line conflicts again")
+  end,
+
+  ["a host change to the cell being typed in waits until typing stops"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("b"))
+    update(model, Msg.began_typing("b"))
+    update(model, Msg.changed_draft("b", "y = x + 1\ny  # mine"))
+    local theirs = { t.event("cell", t.cell("b", "y = x + 100\ny", 2)), t.event("document", t.document({ "a", "b" }, 2, false)) }
+    t.eq({}, update(model, Msg.received_events(theirs)))
+    t.eq({ "y = x + 1\ny  # mine", "b-1" }, { model.drafts.b.text, model.drafts.b.base.etag }, "the draft is as the user typed it")
+    t.eq({}, update(model, Msg.paused_editing()), "and is not sent against a version it has not seen")
+    local request = update(model, Msg.stopped_typing("b"))[1]
+    t.eq("y = x + 100\ny  # mine", model.drafts.b.text)
+    t.eq({ "b-2", "y = x + 100\ny  # mine" }, { request.body.changes[1].base_etag, request.body.changes[1].cell.code })
+  end,
+
+  ["another cell is not held while one is typed in"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("a"))
+    update(model, Msg.opened_editor("b"))
+    update(model, Msg.began_typing("b"))
+    update(model, Msg.received_events({ t.event("cell", t.cell("a", "x = 9", 2)), t.event("document", t.document({ "a", "b" }, 2)) }))
+    t.eq("x = 9", model.drafts.a.text)
+  end,
+
+  ["the host accepting what was typed is not held"] = function()
+    local model = t.live()
+    update(model, Msg.began_typing("a"))
+    local request = edit(model, "x = 2")
+    update(model, Msg.changed_draft("a", "x = 23"))
+    -- The event for our own edit arrives before its reply.
+    update(model, Msg.received_events({ t.event("cell", t.cell("a", "x = 2", 2)), t.event("document", t.document({ "a", "b" }, 2, false)) }))
+    t.eq({ "x = 23", "a-2" }, { model.drafts.a.text, model.drafts.a.base.etag })
+    local again = update(model, request.reply(accepted(2)))
+    t.eq({}, again, "the rest waits for the next pause")
+    t.eq("a-2", update(model, Msg.paused_editing())[1].body.changes[1].base_etag)
+  end,
+
+  ["a refused edit to the cell being typed in waits too, and blocks nothing"] = function()
+    local model = t.live()
+    update(model, Msg.began_typing("a"))
+    local request = edit(model, "x = 2")
+    local now = t.cell("a", "x = 9", 2)
+    local cmds = update(model, request.reply(problem("precondition-failed", { document = t.document({ "a", "b" }, 2, false), cell = now, index = 0 })))
+    t.eq({ {}, "idle", "x = 2" }, { cmds, model.sync.state, model.drafts.a.text })
+    t.eq({ "notify" }, kinds(update(model, Msg.stopped_typing("a"))), "the conflict shows once typing stops")
+    t.eq(true, model.drafts.a.conflict)
+  end,
+
+  ["a run or a save does not wait for typing to stop"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("b"))
+    update(model, Msg.began_typing("b"))
+    update(model, Msg.changed_draft("b", "y = x + 1\ny  # mine"))
+    update(model, Msg.received_events({ t.event("cell", t.cell("b", "y = x + 100\ny", 2)), t.event("document", t.document({ "a", "b" }, 2, false)) }))
+    local request = update(model, Msg.invoked_run_cell("b", false))[1]
+    t.eq({ "notebook.edit", "y = x + 100\ny  # mine" }, { request.op, request.body.changes[1].cell.code })
+    t.eq("b", model.typing, "later changes are held again")
+  end,
+
+  ["a cell another client changed is marked, with its new lines, until the user leaves it"] = function()
+    local model = t.live()
+    local function cell_event(cell, request_id) return { name = "cell", data = { cell = cell, request_id = request_id } } end
+    update(model, Msg.received_events({ cell_event(t.cell("b", "y = x + 100\ny", 2), "them-1") }))
+    update(model, Msg.received_events({ cell_event(t.cell("b", "y = x + 100\ny\nprint(y)", 3), "them-2") }))
+    local cells = view(model, { width = 40 }).cells
+    t.eq({ nil, { [1] = true, [3] = true } }, { cells.a.changed, cells.b.changed }, "against the source the user last saw")
+    update(model, Msg.received_events({ cell_event(t.cell("a", "x = 2", 2), "me-7") }))
+    t.eq(nil, view(model, { width = 40 }).cells.a.changed, "our own change is not marked")
+    update(model, Msg.received_events({ cell_event(t.cell("new", "z = 1", 1), "them-3"), t.event("document", t.document({ "a", "b", "new" }, 4)) }))
+    t.eq({ [1] = true }, view(model, { width = 40 }).cells.new.changed, "a cell another client added is")
+    update(model, Msg.left_cell("b"))
+    t.eq(nil, view(model, { width = 40 }).cells.b.changed)
+  end,
+
+  ["a new cell needs a run from the first keystroke, and still does once the host has the text"] = function()
+    local model = t.live()
+    update(model, Msg.received_events({ t.event("cell", t.cell("new", "", 1)), t.event("document", t.document({ "a", "b", "new" }, 2)) }))
+    local function shown() return view(model, { width = 40 }).cells.new end
+    t.eq({ false, nil }, { shown().needs_run, shown().sign }, "empty: nothing to run")
+    update(model, Msg.opened_editor("new"))
+    update(model, Msg.changed_draft("new", "z = 1"))
+    local typed = shown()
+    t.eq({ true, false, "○" }, { typed.needs_run, typed.settling, typed.sign[1] })
+    local request = update(model, Msg.paused_editing())[1]
+    update(model, request.reply(ok({ document = t.document({ "a", "b", "new" }, 3, false), cells = { new = { etag = "new-2", version = 2, code_fingerprint = "fp" } } })))
+    t.eq(false, Model.dirty(model, "new"))
+    t.eq(typed, shown(), "the same before and after the host accepts it")
+  end,
+
+  ["a conflict in one cell does not hold back another"] = function()
+    local model = t.live()
+    conflict(model)
+    update(model, Msg.opened_editor("b"))
+    update(model, Msg.changed_draft("b", "y = 5"))
+    local request = update(model, Msg.paused_editing())[1]
+    t.eq({ "b" }, vim.tbl_map(function(change) return change.cell.id end, request.body.changes))
+  end,
+
+  ["saving with a conflict saves the other cells and says what was left out"] = function()
+    local model = t.live()
+    conflict(model)
+    local cmds = update(model, Msg.invoked_save())
+    t.eq({ "request", "notify" }, kinds(cmds))
+    t.eq({ "notebook.save", "error" }, { cmds[1].op, cmds[2].level })
+    t.eq(true, view(model, { width = 40 }).modified, "the draft is still unsaved")
+  end,
+
+  ["a cell in conflict is not run, and the others are"] = function()
+    local model = t.live()
+    conflict(model)
+    t.eq({ "notify" }, kinds(update(model, Msg.invoked_run_cell("a", false))))
+    local cmds = update(model, Msg.invoked_run_all())
+    t.eq({ "notify", "request" }, kinds(cmds))
+    t.eq({ { id = "b", etag = "b-1" } }, cmds[2].body.cells)
+  end,
+
+  ["a stale precondition that conflicts leaves that cell behind and sends the rest"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("a"))
+    update(model, Msg.changed_draft("a", "x = 7"))
+    update(model, Msg.opened_editor("b"))
+    update(model, Msg.changed_draft("b", "y = 5"))
+    local request = update(model, Msg.invoked_save())[1]
+    t.eq(2, #request.body.changes)
+    local now = t.cell("a", "x = 9", 2)
+    local cmds = update(model, request.reply(problem("precondition-failed", { document = t.document({ "a", "b" }, 2, false), cell = now, index = 0 })))
+    t.eq({ "notify", "request" }, kinds(cmds))
+    t.eq({ "b" }, vim.tbl_map(function(change) return change.cell.id end, cmds[2].body.changes))
+    t.eq(true, model.sync.want_save, "the save still follows")
+  end,
+
+  ["a refusal that arrives after the event it was refused for is answered with the merge"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("b"))
+    update(model, Msg.changed_draft("b", "y = x + 1\ny  # mine"))
+    local request = update(model, Msg.paused_editing())[1]
+    -- Another client changes another line of the cell, and the event outruns our refusal.
+    local now = t.cell("b", "y = x + 2\ny", 2)
+    update(model, Msg.received_events({ t.event("cell", now), t.event("document", t.document({ "a", "b" }, 2, false)) }))
+    local again = update(model, request.reply(problem("precondition-failed", { document = t.document({ "a", "b" }, 2, false), cell = now, index = 0 })))[1]
+    t.eq({ "b-2", "y = x + 2\ny  # mine" }, { again.body.changes[1].base_etag, again.body.changes[1].cell.code })
+    t.eq("sending", model.sync.state)
+  end,
+
+  ["a refusal that arrives after the event showing the conflict does not stop other cells"] = function()
+    local model = t.live()
+    local request = edit(model, "x = 7")
+    -- Another client's edit to the same line is published before our refusal comes back.
+    local now = t.cell("a", "x = 9", 2)
+    update(model, Msg.received_events({ t.event("cell", now), t.event("document", t.document({ "a", "b" }, 2, false)) }))
+    t.eq(true, model.drafts.a.conflict)
+    t.eq({}, update(model, request.reply(problem("precondition-failed", { document = t.document({ "a", "b" }, 2, false), cell = now, index = 0 }))))
+    t.eq("idle", model.sync.state)
+    update(model, Msg.opened_editor("b"))
+    update(model, Msg.changed_draft("b", "y = 5"))
+    t.eq("request", update(model, Msg.paused_editing())[1].type, "the next pause still sends")
+  end,
+
+  ["a cell removed and put back as it was leaves its draft nothing to settle"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("a"))
+    update(model, Msg.changed_draft("a", "x = 1  # mine"))
+    update(model, Msg.received_events({ { name = "cell.removed", data = { id = "a" } }, t.event("document", t.document({ "b" }, 2)) }))
+    t.eq({ true, true }, { model.drafts.a.orphan, model.drafts.a.conflict })
+    update(model, Msg.received_events({ t.event("cell", t.cell("a", "x = 1", 1)), t.event("document", t.document({ "a", "b" }, 3)) }))
+    t.eq({ false, false }, { model.drafts.a.orphan, model.drafts.a.conflict })
+    t.eq("x = 1  # mine", update(model, Msg.paused_editing())[1].body.changes[1].cell.code)
+  end,
+
+  ["a change to the cells that the document outran is worked out again, once"] = function()
+    local model = t.live()
+    local first = update(model, Msg.invoked_move_cell("a", 1))[1]
+    t.eq(1, model.restructuring)
+    local moved = t.document({ "b", "a" }, 5)
+    local again = update(model, first.reply(problem("precondition-failed", { document = moved, index = 0 })))
+    t.eq({}, again, "another client had already made the same move")
+    local delete = update(model, Msg.invoked_delete_cells({ "b" }))[1]
+    local changed = t.cell("b", "y = 9", 6)
+    local retry = update(model, delete.reply(problem("precondition-failed", { document = t.document({ "b", "a" }, 6), cell = changed, index = 0 })))[1]
+    t.eq("b-6", retry.body.changes[1].base_etag, "against the cell as it now is")
+    t.eq({ "notify" }, kinds(update(model, retry.reply(problem("precondition-failed", { document = t.document({ "b", "a" }, 7), cell = changed, index = 0 })))), "a second refusal is reported")
+    t.eq(0, model.restructuring)
+  end,
+
+  ["a refused edit that no merge resolves is not sent again"] = function()
+    local model = t.live()
+    local request = edit(model, "x = 2")
+    local cmds = update(model, request.reply(problem("precondition-failed", { document = t.document({ "a", "b" }, 1), index = 0 })))
+    t.eq({ "notify" }, kinds(cmds))
+    t.eq("blocked", model.sync.state)
+    t.eq({}, update(model, Msg.paused_editing()), "a pause does not retry")
+    t.eq("request", update(model, Msg.invoked_save())[1].type, "saving does")
+  end,
+
+  ["a stale precondition that merges is sent again"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("b"))
+    update(model, Msg.changed_draft("b", "y = x + 1\ny  # mine"))
+    local request = update(model, Msg.paused_editing())[1]
+    local now = t.cell("b", "y = x + 100\ny", 2)
+    local cmds = update(model, request.reply(problem("precondition-failed", { document = t.document({ "a", "b" }, 2), cell = now, index = 0 })))
+    t.eq({ "b-2", "y = x + 100\ny  # mine" }, { cmds[1].body.changes[1].base_etag, cmds[1].body.changes[1].cell.code })
+  end,
+
+  ["saving follows the edit it depends on"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("a"))
+    update(model, Msg.changed_draft("a", "x = 2"))
+    local request = update(model, Msg.invoked_save())[1]
+    t.eq("notebook.edit", request.op)
+    local save = update(model, request.reply(accepted(2)))[1]
+    t.eq({ "notebook.save", "d2" }, { save.op, save.headers["If-Match"] })
+    update(model, save.reply(ok({ document = t.document({ "a", "b" }, 2), cells = {} })))
+    t.eq({ false, false }, { model.sync.saving, model.sync.unsaved })
+  end,
+
+  ["adding a cell places it below the selection and selects it on arrival"] = function()
+    local model = t.live()
+    local request = update(model, Msg.invoked_insert("a", false, { { id = "new", code = "" } }))[1]
+    t.eq({ "create_cell", "set_order" }, vim.tbl_map(function(change) return change.kind end, request.body.changes))
+    t.eq({ "a", "new", "b" }, request.body.changes[2].order)
+    local cmds = update(model, Msg.received_events({ t.event("cell", t.cell("new", "", 2)), t.event("document", t.document({ "a", "new", "b" }, 2)) }))
+    t.eq({ { type = "select", id = "new" } }, cmds)
+  end,
+
+  ["cells are added above, at the end, and several at once in order"] = function()
+    local model = t.live()
+    local function order(msg)
+      local changes = update(model, msg)[1].body.changes
+      return changes[#changes].kind == "set_order" and changes[#changes].order or "appended"
+    end
+    t.eq({ "new", "a", "b" }, order(Msg.invoked_insert("a", true, { { id = "new", code = "" } })))
+    t.eq("appended", order(Msg.invoked_insert("", false, { { id = "new", code = "" } })), "no cell to go beside: the end")
+    t.eq({ "a", "p1", "p2", "b" }, order(Msg.invoked_insert("a", false, { { id = "p1", code = "1" }, { id = "p2", code = "2" } })))
+  end,
+
+  ["a deleted cell comes back on undo where it was, with what the user had typed, and goes again on redo"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("a"))
+    update(model, Msg.changed_draft("a", "x = 2  # unsent"))
+    local delete = update(model, Msg.invoked_delete_cells({ "a" }))[1]
+    t.eq({ { kind = "delete_cell", id = "a", base_etag = "a-1" } }, delete.body.changes)
+    t.eq({}, update(model, Msg.received_events({ { name = "cell.removed", data = { id = "a" } }, t.event("document", t.document({ "b" }, 2)) })), "no orphan is reported")
+    local undo = update(model, Msg.invoked_undo())[1].body.changes
+    t.eq({ "create_cell", "a", "x = 2  # unsent" }, { undo[1].kind, undo[1].cell.id, undo[1].cell.code })
+    t.eq({ "a", "b" }, undo[2].order)
+    update(model, Msg.received_events({ t.event("cell", t.cell("a", "x = 2  # unsent", 3)), t.event("document", t.document({ "a", "b" }, 3)) }))
+    t.eq("delete_cell", update(model, Msg.invoked_redo())[1].body.changes[1].kind)
+    update(model, Msg.received_events({ { name = "cell.removed", data = { id = "a" } }, t.event("document", t.document({ "b" }, 4)) }))
+    t.eq("create_cell", update(model, Msg.invoked_undo())[1].body.changes[1].kind, "and back again")
+  end,
+
+  ["a change to the cells is unsaved work until the notebook is saved"] = function()
+    local model = t.live()
+    local move = update(model, Msg.invoked_move_cell("a", 1))[1]
+    update(model, move.reply(ok({ document = t.document({ "b", "a" }, 2, false), cells = {} })))
+    t.eq({ true, true }, { view(model, { width = 40 }).modified, Model.unsaved(model) })
+  end,
+
+  ["a new change to the cells forgets what was undone"] = function()
+    local model = t.live()
+    update(model, Msg.invoked_move_cell("a", 1))
+    update(model, Msg.received_events({ t.event("document", t.document({ "b", "a" }, 2)) }))
+    update(model, Msg.invoked_undo())
+    update(model, Msg.received_events({ t.event("document", t.document({ "a", "b" }, 3)) }))
+    update(model, Msg.invoked_delete_cells({ "b" }))
+    t.eq({ "notify" }, kinds(update(model, Msg.invoked_redo())))
+  end,
+
+  ["a cell moves by a count, stops at the ends, and moves back on undo"] = function()
+    local model = t.live()
+    update(model, Msg.received_events({ t.event("cell", t.cell("c", "z", 1)), t.event("document", t.document({ "a", "b", "c" }, 2)) }))
+    t.eq({ "b", "c", "a" }, update(model, Msg.invoked_move_cell("a", 5))[1].body.changes[1].order)
+    update(model, Msg.received_events({ t.event("document", t.document({ "b", "c", "a" }, 3)) }))
+    t.eq({}, update(model, Msg.invoked_move_cell("a", 1)), "already last")
+    t.eq({ "a", "b", "c" }, update(model, Msg.invoked_undo())[1].body.changes[1].order)
+  end,
+
+  ["a refused change to the cells is forgotten, and a cell it was to remove keeps its draft"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("a"))
+    update(model, Msg.changed_draft("a", "x = 2"))
+    local delete = update(model, Msg.invoked_delete_cells({ "a" }))[1]
+    t.eq(nil, model.drafts.a)
+    t.eq({ "notify" }, kinds(update(model, delete.reply(problem("precondition-failed")))))
+    t.eq({ "x = 2", 0 }, { model.drafts.a.text, #model.undo })
+  end,
+
+  ["a duplicate copies what the user sees"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("a"))
+    update(model, Msg.changed_draft("a", "x = 2"))
+    t.eq("x = 2", update(model, Msg.invoked_duplicate_cell("a", "copy"))[1].body.changes[1].cell.code)
+  end,
+
+  ["a deleted cell with local edits keeps its draft"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("a"))
+    update(model, Msg.changed_draft("a", "x = 2"))
+    local cmds = update(model, Msg.received_events({ { name = "cell.removed", data = { id = "a" } }, t.event("document", t.document({ "b" }, 2)) }))
+    t.eq({ true, "x = 2" }, { model.drafts.a.orphan, model.drafts.a.text })
+    t.eq("notify", cmds[1].type)
+  end,
+
+  ["a reset discards what the host said before"] = function()
+    local model = t.live()
+    update(model, Msg.received_events({ { name = "reset", data = {} } }))
+    t.eq({ "snapshot", nil, {} }, { model.phase, model.doc, model.records.cell })
+  end,
+
+  ["a dropped stream is retried, and giving up closes the notebook"] = function()
+    local model = t.live()
+    update(model, Msg.lost_connection())
+    t.eq("reconnecting", model.phase)
+    t.eq({}, update(model, Msg.paused_editing()), "nothing is sent while disconnected")
+    update(model, Msg.gave_up_reconnecting("Host disconnected"))
+    t.eq("closed", model.phase)
+    t.eq({ { type = "connect" } }, update(model, Msg.invoked_attach()))
+  end,
+
+  ["a notebook the host removed is closed"] = function()
+    local model = t.live()
+    local cmds = update(model, Msg.received_events({ { name = "notebook.removed", data = { id = "n1" } } }))
+    t.eq({ "disconnect", "notify" }, vim.tbl_map(function(cmd) return cmd.type end, cmds))
+    t.eq("closed", model.phase)
+  end,
+
+  ["closing the last window detaches only when no work would be lost"] = function()
+    local model = t.live()
+    t.eq({ { type = "detach" } }, update(model, Msg.closed_last_window()))
+    update(model, Msg.opened_editor("a"))
+    update(model, Msg.changed_draft("a", "x = 2"))
+    t.eq({}, update(model, Msg.closed_last_window()))
+    t.eq("notify", update(model, Msg.invoked_close())[1].type)
+  end,
+
+  ["the core touches neither the editor nor the network"] = function()
+    local root = vim.fs.dirname(vim.fs.dirname(vim.fs.abspath(debug.getinfo(1, "S").source:sub(2))))
+    for _, path in ipairs(vim.fn.glob(root .. "/lua/marimo/app/*.lua", false, true)) do
+      local source = table.concat(vim.fn.readfile(path), "\n")
+      for _, forbidden in ipairs({ "vim%.api", "vim%.uv", "vim%.cmd", "vim%.schedule", "vim%.notify", "vim%.ui", "vim%.wait", "vim%.defer_fn" }) do
+        assert(not source:find(forbidden), vim.fs.basename(path) .. " uses " .. forbidden:gsub("%%", ""))
+      end
+    end
+  end,
+}

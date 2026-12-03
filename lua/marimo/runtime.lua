@@ -1,0 +1,134 @@
+-- The loop that runs one attached notebook.
+--
+--   dispatch(msg) → update(model, msg) → commands → effects → more messages
+--   render()      → view(model) → Frame → ui
+--
+-- Dispatch is synchronous: when it returns, the model reflects the message.
+-- Drawing is deferred and coalesced, because a message can arrive where the
+-- editor forbids changing buffers (inside `on_lines`), and because host
+-- events come in bursts.
+
+local app = require("marimo.app.update")
+local effects = require("marimo.effects")
+local sync = require("marimo.app.sync")
+local view = require("marimo.app.view").view
+
+local M = {}
+
+---@class marimo.Program
+---@field model marimo.Model
+---@field ui marimo.ui.Notebook Editor handles: buffers, windows, marks.
+---@field stream? fun() Stops the event stream.
+---@field host_job? integer A host this Neovim started, stopped on detach.
+---@field on_stop fun() Called once when the notebook is detached.
+---@field requests integer How many requests this loop has made; numbers their keys.
+---@field private queue marimo.Msg[]
+---@field private busy boolean
+---@field private drawing boolean
+---@field private stopped boolean
+local Program = {}
+Program.__index = Program
+
+M.render_delay_ms = 20
+
+--- Carry out commands.
+---@param cmds marimo.Cmd[]
+---@param locked? boolean Buffers cannot change now; run them on the next tick.
+function Program:run(cmds, locked)
+  for _, cmd in ipairs(cmds) do
+    if locked then
+      vim.schedule(function() effects.run(self, cmd) end)
+    else
+      effects.run(self, cmd)
+    end
+  end
+end
+
+--- Tell the loop something happened.
+---@param msg marimo.Msg
+---@param locked? boolean The caller is inside `on_lines`; buffers cannot change now.
+function Program:dispatch(msg, locked)
+  if self.stopped then return end
+  self.queue[#self.queue + 1] = msg
+  if self.busy then return end -- a message sent while handling another waits its turn
+  self.busy = true
+  while #self.queue > 0 and not self.stopped do
+    self:run(app.update(self.model, table.remove(self.queue, 1)), locked)
+  end
+  self.busy = false
+  if self.stopped then return end
+  -- Cell buffers must match their drafts before the next keystroke, or the
+  -- keystroke would report text that lacks a change the host just made.
+  if not locked then self.ui:sync_editors(self.model.drafts) end
+  self:schedule_render()
+end
+
+function Program:schedule_render()
+  if self.drawing then return end
+  self.drawing = true
+  vim.defer_fn(function()
+    self.drawing = false
+    self:render()
+  end, M.render_delay_ms)
+end
+
+--- Draw the model now.
+function Program:render()
+  if self.stopped then return end
+  local frame = view(self.model, { width = self.ui:width() })
+  if frame then self.ui:draw(frame) end
+end
+
+--- Whether an edit or a save is waiting on the host. `:write` waits on this.
+---@return boolean
+function Program:saving() return sync.busy(self.model) end
+
+--- Whether a change the user made to the notebook's cells has yet to come
+--- back from the host. Keys that change cells wait on this, so the next key
+--- acts on the notebook as that change left it.
+---@return boolean
+function Program:restructuring()
+  return not self.stopped and (self.model.restructuring > 0 or self.model.jump ~= nil)
+end
+
+--- Stop everything. Called when the notebook buffer goes away.
+function Program:stop()
+  if self.stopped then return end
+  self.stopped = true
+  if self.stream then self.stream() end
+  if self.host_job then pcall(vim.fn.jobstop, self.host_job) end
+  self.on_stop()
+end
+
+---@class marimo.ProgramOpts
+---@field live_edit boolean
+---@field decisions table<string, string>
+---@field host_job? integer
+---@field on_stop fun()
+
+---@param book marimo.Book
+---@param opts marimo.ProgramOpts
+---@return marimo.Program
+function M.start(book, opts)
+  local model, cmds = app.init(book, {
+    live_edit = opts.live_edit,
+    owns_host = opts.host_job ~= nil,
+    decisions = opts.decisions,
+    session = ("nvim-%x-%x"):format(vim.uv.hrtime(), math.random(0, 0xffffff)),
+  })
+  local program = setmetatable({
+    model = model,
+    host_job = opts.host_job,
+    on_stop = opts.on_stop,
+    requests = 0,
+    queue = {},
+    busy = false,
+    drawing = false,
+    stopped = false,
+  }, Program)
+  program.ui = require("marimo.ui.notebook").create(program)
+  program:run(cmds)
+  return program
+end
+
+return M
