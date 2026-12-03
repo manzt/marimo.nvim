@@ -116,7 +116,7 @@ lua/marimo/
   lib/                   pure helpers
     text.lua  markdown.lua  html.lua  media.lua
 scripts/codegen.lua      nvim -l scripts/codegen.lua
-protocol/openapi.json    vendored from marimo 53502d58e
+protocol/openapi.json    vendored from marimo 53502d58e, the experimental contract
 tests/                   nvim -l tests/run.lua
 ```
 
@@ -224,30 +224,54 @@ edit, merge, conflict, run, save, restructure, launch and detach.
 
 ## Language server
 
-Cells can use a name above the cell that defines it, so a server that reads
-cells in display order reports false errors. The plugin can choose the order
-instead: the LSP notebook model takes a list of cell documents, and the server
-analyses them in the order the client sends.
+Two features, built on one piece of data. Neither is built yet.
 
-Tested with ty 0.0.104, using two cells where the first uses `x` and the
-second defines it:
+### The data: marimo's analysis
 
-| Order sent | Result for the cell that uses `x` |
-| --- | --- |
-| Display order | ``Name `x` used when not defined`` |
-| Dependency order | No diagnostics; hover shows `Literal[1]` |
+The host's `analysis` stream kind gives, for one revision of the document, each cell's `defs`, `refs`, `parents` (its direct dependencies) and `diagnostics`. It is the one feature of marimo's experimental contract, which is the stable contract with features added, so the bindings are generated from the experimental spec (`openapi.ts --experimental`): five schemas more, three unions wider, no path changed. The model keeps the latest analysis whole (`model.analysis`), and the notebook's stream asks for the kind.
 
-ty accepted `marimo://…/cell/<id>.py` as cell URIs, so each cell buffer can be
-a cell document. The order comes from `parents` in the experimental `analysis`
-feature.
+### Our own diagnostics
 
-Not yet tested:
+marimo's diagnostics (a name defined twice, a cycle) go to `vim.diagnostic` under a `marimo` source, on the cells and on the notebook view. No language server is involved.
 
-- Reordering a notebook that is already open (`notebookDocument/didChange`).
-- The Neovim side. Neovim sends `textDocument/didOpen` for attached buffers,
-  but cells must be opened through notebook messages, so the client needs a
-  small shim around the server connection.
-- Cell-private `_` names, dependency cycles, and any server other than ty.
+### Notebook sync for the user's servers
+
+Cells can use a name above the cell that defines it, so a server that reads cells in display order reports false errors. LSP's notebook model takes a list of cell documents and servers analyse them in the order the client sends, so the plugin sends them in dependency order, a topological sort of `parents`.
+
+Neovim has no notebook sync. It knows the method names, does not advertise the capability, and sends `textDocument/didOpen` for each attached buffer. It also does not attach the user's servers to cells, since `vim.lsp.enable` skips a buffer with a `buftype`. So the plugin starts the clients itself, through a layer that sits on the connection.
+
+That layer is generic: it knows nothing of marimo, ty or ruff (`lib/notebook_lsp.lua`).
+
+- For each enabled config for the cells' filetype (`vim.lsp.get_configs`), it starts a second client under its own name, with the user's `cmd`, `settings` and `capabilities`, and with `cmd` wrapped. An already running client cannot be wrapped, and `vim.lsp.start` would reuse it and send cells as ordinary files.
+- It adds the notebook capability to `initialize` and reads `notebookDocumentSync` from the answer. A server that does not offer it, or whose selector does not match the notebook, is given no cells: nothing is better than false errors. ty 1.0.0 and ruff 0.17.6 both offer it, for any notebook whose cells are Python.
+- It turns `textDocument/didOpen`, `didChange` and `didClose` for a cell's URI into `notebookDocument` messages, and keeps the notebook's version.
+- It is given the whole notebook as data, `{ uri, type, cells = { { uri, language, text } }, settled }`, cells in the order the server should read them, and sends the difference from what the server holds. Which order that is belongs to the caller; dependency order is marimo's, and another kind of notebook would send display order.
+
+The app derives that value from the model, as it derives a Frame: text from drafts where there are any and from the host's cells otherwise, order from the analysis.
+
+### A pending document
+
+The server's notebook may be ahead of the host. Text goes to the server as it is typed; the order follows when the host has accepted the text and analysed it. The document is `settled` when no draft is unsent and the analysis is of the document's current etag, and pending otherwise.
+
+While it is pending the order may be wrong for the text, so a name just used can be reported as undefined for a moment. Diagnostics are shown as they come all the same, and nothing is held back: the user asked that it feel snappy, and a held answer is a slow one. When a notebook settles with a new order the layer asks Neovim to pull again (`workspace/diagnostic/refresh`), since a reorder changes no buffer and Neovim pulls only for a buffer that changed. That pull is what takes the false error away.
+
+It does not always settle: with live edit off a draft waits for a save or a run, a draft in conflict is not sent, a cycle has no order, and a host without `parents` gives none. Display order is the fallback.
+
+### Not solved
+
+- Cell-private `_` names are local to a cell in marimo and shared in a notebook server, which misses errors marimo would raise.
+- The host does not say which Python the kernel uses, so a sandboxed notebook's imports do not resolve.
+- Only open cells have buffers, and Neovim pulls only for buffers, so only open cells get a server's diagnostics. A result that names a cell with no buffer (definition, rename) needs that cell's buffer made from the model on demand.
+- A server that pushes diagnostics names cells Neovim has no buffer for, and Neovim adds a buffer for any name it is sent. The layer has to keep those back.
+- Reordering an open notebook (`notebookDocument/didChange` with a change of structure) is untested with any server. Closing and opening the notebook again is the fallback.
+
+### Order of work
+
+1. The spec, the types, and `analysis` in the model.
+2. marimo's diagnostics.
+3. The layer, against a server made up in the test process, then ty and ruff.
+4. Reordering, and the pending document.
+5. Cells with no buffer: results that name them, and their diagnostics on the notebook view.
 
 ## Open questions
 
