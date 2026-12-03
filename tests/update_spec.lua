@@ -183,6 +183,20 @@ return {
     t.eq("○ reconnecting", seen()[1], "its connection comes before its kernel")
   end,
 
+  ["the host's analysis of the code is kept whole, replaced whole, and dropped on a reset"] = function()
+    local model = t.live()
+    local function analysis(etag, parents)
+      return { notebook_id = "n1", document_etag = etag, cells = { a = { defs = { "x" }, refs = {}, parents = {}, diagnostics = {} }, b = { defs = { "y" }, refs = { "x" }, parents = parents, diagnostics = {} } } }
+    end
+    t.eq(nil, model.analysis, "a host that publishes none leaves none")
+    update(model, Msg.received_events({ t.event("analysis", analysis("d1", { "a" })) }))
+    t.eq({ "d1", { "a" } }, { model.analysis.document_etag, model.analysis.cells.b.parents })
+    update(model, Msg.received_events({ t.event("analysis", analysis("d2", {})) }))
+    t.eq({ "d2", {} }, { model.analysis.document_etag, model.analysis.cells.b.parents })
+    update(model, Msg.received_events({ t.event("reset") }))
+    t.eq(nil, model.analysis)
+  end,
+
   ["a runtime that fails to start ends the wait"] = function()
     local model = t.live()
     local run = update(model, Msg.invoked_run_cell("a", false))[1]

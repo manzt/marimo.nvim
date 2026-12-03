@@ -10,7 +10,7 @@ local client = require("marimo.protocol.client")
 local M = {}
 
 --- The record kinds a notebook view follows.
-local kinds = { "notebook", "document", "cell", "runtime", "run", "execution", "output", "console", "variable", "input" }
+local kinds = { "notebook", "document", "cell", "runtime", "run", "execution", "output", "console", "variable", "input", "analysis" }
 
 local levels = { info = vim.log.levels.INFO, warn = vim.log.levels.WARN, error = vim.log.levels.ERROR }
 

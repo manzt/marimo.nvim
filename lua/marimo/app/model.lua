@@ -63,6 +63,7 @@ local M = {}
 ---@field restructuring integer Changes to the notebook's cells the host has yet to answer.
 ---@field undo marimo.Step[][] What takes back each change the user made to the notebook's cells, latest last.
 ---@field redo marimo.Step[][] What makes again each change the user took back.
+---@field analysis? marimo.protocol.Analysis What the host makes of the code: each cell's names, its dependencies and its diagnostics, for the revision it names. Nil on a host that does not publish it.
 ---@field pending_run? marimo.PendingRun
 ---@field decisions table<string, string> Answers to host decisions, by decision id.
 

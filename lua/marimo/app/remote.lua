@@ -75,9 +75,11 @@ local function apply(model, event)
     model.phase = "live"
   elseif name == "reset" then
     model.records, model.retained, model.doc, model.phase = Model.records(), {}, nil, "snapshot"
-    model.changed = {}
+    model.changed, model.analysis = {}, nil
   elseif name == "document" then
     model.doc = data.document
+  elseif name == "analysis" then
+    model.analysis = data.analysis -- one to a notebook, replaced whole
   elseif name == "notebook.removed" then
     model.phase = "closed"
   elseif name == "notebook" then
