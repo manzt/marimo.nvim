@@ -224,7 +224,7 @@ edit, merge, conflict, run, save, restructure, launch and detach.
 
 ## Language server
 
-Two features, built on one piece of data. Neither is built yet.
+Two features, built on one piece of data. The data and marimo's own diagnostics are built; notebook sync is not.
 
 ### The data: marimo's analysis
 
@@ -233,6 +233,25 @@ The host's `analysis` stream kind gives, for one revision of the document, each 
 ### Our own diagnostics
 
 marimo's diagnostics (a name defined twice, a cycle) go to `vim.diagnostic` under a `marimo` source, on the cells and on the notebook view. No language server is involved.
+
+The view places each finding in its cell's source (`CellView.diagnostics`): the host's range, which counts UTF-16 units in the text it analysed, becomes a row and a byte column kept inside the text that is here, and a finding with no range sits at the cell's start. A finding names the other cells it involves, and those go into its message, one to a line, each called by its place in the notebook ("cell 2: Defines x"). The host writes cell ids into what it says of those cells ("Depends on vblA through p"); a word there that is a cell's id is replaced. `ui/diagnostics.lua` sets them on a cell's buffer as they are and on the notebook's buffer moved down to the cell's source, and only when they changed.
+
+Where this falls short:
+
+- On the notebook, a finding on a cell's first line has its sign hidden by the cell's own status sign, which takes the one sign column.
+- An id that is also an ordinary word would be replaced where it is not meant.
+- A finding sits where the host saw it until the host has analysed again. A line typed above a flagged one leaves the mark a line too high for about two thirds of a second (662 ms measured against marimo 0.26.0; the plugin sends the edit at once, so the time is the host's). Carrying a position through the difference between the text analysed and the text here would fix it, and the pending document needs the same, so it is left for that step.
+- The stream asks for the `analysis` kind by name, and a host refuses a kind it does not know. Every release that speaks this protocol knows it (0.26.0, 0.26.1), so nothing falls back to a stream without it.
+- Not tried against a host: a cell deleted or moved while it is flagged, and a finding that is not an error.
+
+### Not planned yet: a fix for a name defined twice
+
+A code action that makes the name local to the cell (`x` to `_x`). Put off until the user's servers work in cells. What is known:
+
+- The graph cannot say which cell should keep the name: a reader has every definer as a parent, and `refs` is by name. So the action belongs to the cell the cursor is in, and its title says what the readers will then get.
+- The host gives one range and no name, so renaming every use in the cell needs either scope rules of our own or more from marimo. A language server's rename is wrong for this: it sees the name as shared and renames the readers.
+- Neovim's code-action key asks only language-server clients, so the plugin would need a small server of its own on cell buffers.
+- What to ask of marimo: that a diagnostic carry its fixes as data, `fixes: [{ title, edits: [{ cell_id, range, new_text }] }]`, good for the `document_etag` the analysis names. The host builds the finding from the name and then keeps only the sentence, and it marks one place, the first binding. A name alone, or every place the name is, would still leave us its rules: `import numpy` becomes `import numpy as _numpy`, and `_x` may be taken. An operation that renames on the host was set aside: the change would come back as another client's, outside undo and against any draft.
 
 ### Notebook sync for the user's servers
 
@@ -267,8 +286,8 @@ It does not always settle: with live edit off a draft waits for a save or a run,
 
 ### Order of work
 
-1. The spec, the types, and `analysis` in the model.
-2. marimo's diagnostics.
+1. The spec, the types, and `analysis` in the model. Done.
+2. marimo's diagnostics. Done.
 3. The layer, against a server made up in the test process, then ty and ruff.
 4. Reordering, and the pending document.
 5. Cells with no buffer: results that name them, and their diagnostics on the notebook view.

@@ -291,6 +291,40 @@ return {
     t.eq("", api.nvim_buf_call(other, require("marimo").statusline), "and any other buffer has none")
   end,
 
+  ["marimo's diagnostics show on the notebook where the cell's source is, and in the cell's own buffer"] = function()
+    local program = attach()
+    local nb = program.ui
+    local ns = require("marimo.ui.diagnostics").ns
+    local function analysed(found)
+      local cells = {}
+      for _, id in ipairs({ "a", "b", "c" }) do
+        cells[id] = { defs = {}, refs = {}, parents = {}, diagnostics = id == "b" and found or {} }
+      end
+      program:dispatch(Msg.received_events({ t.event("analysis", { notebook_id = "n1", document_etag = "d1", cells = cells }) }))
+      program:render()
+    end
+    local function shown(buf)
+      return vim.tbl_map(function(d) return { d.lnum, d.col, d.end_col, d.severity, d.message, d.source, d.code } end, vim.diagnostic.get(buf, { namespace = ns }))
+    end
+    local range = { start = { line = 1, character = 0 }, ["end"] = { line = 1, character = 1 } }
+    analysed({ { kind = "multiple-definitions", message = "Multiple cells define z", severity = "error", source = "marimo", range = range, related = {} } })
+    local first = nb.frame.by_id.b.first -- the row of the cell's first source line, from one
+    t.eq({ { first, 0, 1, vim.diagnostic.severity.ERROR, "Multiple cells define z", "marimo", "multiple-definitions" } }, shown(nb.buf))
+    t.eq("z = y * 2", api.nvim_buf_get_lines(nb.buf, first, first + 1, false)[1], "on the line the host meant")
+    keys("j<CR>") -- into the cell
+    program:render()
+    t.eq({ { 1, 0, 1, vim.diagnostic.severity.ERROR, "Multiple cells define z", "marimo", "multiple-definitions" } }, shown(api.nvim_get_current_buf()))
+    local cell = api.nvim_get_current_buf()
+    analysed({})
+    t.eq({ {}, {} }, { shown(nb.buf), shown(cell) }, "and go when the host finds nothing")
+    -- A cell removed on the host leaves its draft in a buffer; what was said of the cell goes.
+    analysed({ { kind = "multiple-definitions", message = "Multiple cells define z", severity = "error", source = "marimo", range = range, related = {} } })
+    t.eq(1, #shown(cell))
+    program:dispatch(Msg.received_events({ { name = "cell.removed", data = { id = "b" } }, t.event("document", t.document({ "a", "c" }, 2)) }))
+    program:render()
+    t.eq({ true, {}, {} }, { api.nvim_buf_is_valid(cell), shown(cell), shown(nb.buf) })
+  end,
+
   ["a stale cell's frame takes the stale colour, fainter when unfocused, once that has lasted"] = function()
     local notebook = require("marimo.ui.notebook")
     local delay = notebook.stale_delay_ms

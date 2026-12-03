@@ -19,6 +19,16 @@ local M = {}
 ---@field last integer The blank row that separates this cell from the next.
 ---@field lines string[] The cell's source.
 
+---@class marimo.Diagnostic Something the host found wrong with a cell, placed in the cell's own source. Rows and byte columns from zero.
+---@field lnum integer
+---@field col integer
+---@field end_lnum integer
+---@field end_col integer
+---@field severity "error"|"warning"|"information"|"hint"
+---@field message string
+---@field source string
+---@field code string
+
 ---@class marimo.CellView
 ---@field sign? { [1]: string, [2]: string } Gutter text and highlight.
 ---@field needs_run boolean The cell should run again; its frame shows it, as the cell's border does in marimo's editor.
@@ -27,6 +37,7 @@ local M = {}
 ---@field output marimo.Chunk[][] Rows shown under the cell.
 ---@field editable boolean The cell can be opened for editing.
 ---@field input? marimo.protocol.Input A prompt the running code is waiting on.
+---@field diagnostics marimo.Diagnostic[] What the host's analysis found wrong with the cell.
 ---@field waiting? string Why the cell has not started, when it was asked to run and the host has not taken the run yet.
 ---@field image? { png: string, rows: integer, width: integer, height: integer } A PNG to draw under the text rows: the rows to give it, and its size in pixels.
 
@@ -78,6 +89,70 @@ local function output_rows(shown, width)
   end
   if #rows == 0 then rows[1] = { { "  <empty>", "Comment" } } end
   return rows
+end
+
+--- A position the host gives, as a row and a byte column in the source as
+--- it is here. The host counts UTF-16 units, in the text it analysed; the
+--- text here may be a draft that has moved on, so the position is kept inside it.
+---@param source string[]
+---@param position marimo.protocol.Position
+---@return integer row
+---@return integer col
+local function locate(source, position)
+  local row = math.max(0, math.min(position.line, #source - 1))
+  local line = source[row + 1] or ""
+  local ok, col = pcall(vim.str_byteindex, line, "utf-16", position.character, false)
+  return row, ok and col or #line
+end
+
+--- What the host's analysis found wrong with a cell. A finding names the
+--- other cells it involves, and those are added to its message, each as
+--- the user can find it: by where it is in the notebook.
+---@param model marimo.Model
+---@param id string
+---@param source string[]
+---@param numbers table<string, integer> Each cell's place in the notebook.
+---@return marimo.Diagnostic[]
+local function diagnose(model, id, source, numbers)
+  local found = model.analysis and model.analysis.cells[id]
+  local out = {}
+  --- The host writes a cell's id into what it says of a cell a finding
+  --- involves ("Depends on vblA through p"). An id means nothing to the
+  --- user, so a word that is one is replaced. Only there: an id can be
+  --- any word, and the finding's own message is prose.
+  local function readable(message)
+    return (message:gsub("[%w_%-]+", function(word)
+      if not numbers[word] then return nil end
+      return word == id and "this cell" or ("cell " .. numbers[word])
+    end))
+  end
+  for _, item in ipairs(found and found.diagnostics or {}) do
+    local lnum, col, end_lnum, end_col = 0, 0, 0, 0 -- a finding about the whole cell sits at its start
+    if item.range then
+      lnum, col = locate(source, item.range.start)
+      end_lnum, end_col = locate(source, item.range["end"])
+    end
+    local lines = { item.message }
+    for _, other in ipairs(item.related or {}) do
+      -- A finding lists itself among the cells it involves; that one is not said twice.
+      local itself = other.cell_id == id and item.range ~= nil and vim.deep_equal(other.range, item.range)
+      if not itself then
+        local who = other.cell_id == id and "this cell" or numbers[other.cell_id] and ("cell " .. numbers[other.cell_id]) or other.cell_id
+        lines[#lines + 1] = ("%s: %s"):format(who, readable(other.message))
+      end
+    end
+    out[#out + 1] = {
+      lnum = lnum,
+      col = col,
+      end_lnum = end_lnum,
+      end_col = end_col,
+      severity = item.severity,
+      message = table.concat(lines, "\n"),
+      source = item.source,
+      code = item.kind,
+    }
+  end
+  return out
 end
 
 local phases = {
@@ -150,6 +225,10 @@ function M.view(model, env)
       waiting[id] = true
     end
   end
+  local numbers = {} ---@type table<string, integer>
+  for number, id in ipairs(doc.order) do
+    numbers[id] = number
+  end
   for _, id in ipairs(doc.order) do
     local cell, draft = model.records.cell[id], model.drafts[id]
     if not cell then return nil end -- the snapshot is still arriving
@@ -182,6 +261,7 @@ function M.view(model, env)
     frame.cells[id] = {
       sign = waiting[id] and state ~= "conflict" and signs.queued or signs[state],
       waiting = waiting[id] and (progress(model) or "waiting for kernel"):lower() or nil,
+      diagnostics = diagnose(model, id, source, numbers),
       -- A disabled cell does not run when its inputs change.
       needs_run = reason ~= nil and not (cell.config.disabled and reason == "inputs changed"),
       settling = state == "stale" and reason ~= "previous runtime",
