@@ -17,6 +17,7 @@ local M = {}
 ---@field col integer Leftmost screen column, counted from one.
 ---@field rows integer Number of visible image rows.
 ---@field skip integer Number of image rows cropped from the top.
+---@field total integer Height of the scaled image before cropping, in screen rows.
 
 ---@class marimo.ui.Image An image the terminal holds.
 ---@field id integer
@@ -180,7 +181,7 @@ local function visible_placement(nb, win, span, cell)
       if rows_overlap and popup.wincol < info.wincol + info.width and col < popup.wincol + width then return end
     end
   end
-  return { row = top, col = col, rows = rows, skip = skip }
+  return { row = top, col = col, rows = rows, skip = skip, total = total }
 end
 
 --- Take every image of a notebook off the screen.
