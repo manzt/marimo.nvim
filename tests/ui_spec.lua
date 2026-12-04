@@ -19,7 +19,7 @@ local function attach()
   -- it when the wipe starts from the editor window), so end the session too.
   if attached then attached:stop() end
   vim.cmd("silent! tabonly | silent! only | silent! %bwipeout!")
-  local program = require("marimo.runtime").start(t.book, { live_edit = true, decisions = {}, on_stop = function() end })
+  local program = require("marimo.runtime").start(t.book, { live_edit = true, language_servers = true, decisions = {}, on_stop = function() end })
   program:dispatch(Msg.received_events({
     t.event("cell", t.cell("a", "x = 1", 1)),
     t.event("cell", t.cell("b", "y = x + 1\nz = y * 2\ny", 1)),
@@ -433,6 +433,59 @@ return {
     t.eq(nb.editors.a.buf, api.nvim_win_get_buf(nb.float.win))
     keys("j") -- on to the next cell, which the editor itself may show
     t.eq({ "b", nb.editors.b.buf }, { nb.float.id, api.nvim_win_get_buf(nb.float.win) })
+  end,
+
+  ["the notebook is opened on servers started for the kernel's Python, once that is found on this machine"] = function()
+    local program = attach()
+    local nb = program.ui
+    local layer = require("marimo.lib.notebook_lsp")
+    local real, opened, closed = layer.open, {}, 0
+    layer.open = function(document, opts)
+      opened[#opened + 1] = { document.uri, opts.server("ty"), opts.server("pyrefly"), opts.server("ruff") }
+      return { update = function() end, attach = function() end, close = function() closed = closed + 1 end }
+    end
+    local ok, err = pcall(function()
+      require("marimo.ui.lsp").close(nb)
+      program:render()
+      t.eq({ { address = nb.uri }, {}, {} }, { opened[1][2], opened[1][3], opened[1][4] }, "with no kernel: ty is given the notebook's own name, the others its file")
+      local here = vim.fn.fnamemodify(vim.v.progpath, ":h") -- a directory that is on this machine
+      program.model.ops["runtime.execute"] = true
+      program:dispatch(Msg.received_events({ t.event("runtime", { id = "k1", notebook_id = "n1", created_at = "1", state = { status = "ready" } }) }))
+      program:dispatch(Msg.received_events({ -- its answer, once it has been asked
+        t.event("execution", { id = "e1", run_id = "r", runtime_id = "k1", state = { status = "running" } }),
+        t.event("console", { id = "c1", execution_id = "e1", seq = 1, content = { kind = "text", stream = "stdout", text = "marimo.nvim:environment:" .. vim.json.encode({ prefix = here, executable = here .. "/python", host = vim.uv.os_gethostname() }) .. "\n" } }),
+      }))
+      vim.wait(2000, function()
+        program:render()
+        return #opened == 2
+      end, 5)
+      t.eq({ 2, 1 }, { #opened, closed }, "closed on the servers it was on, and opened again")
+      t.eq({ settings = { ty = { configuration = { environment = { python = here } } } }, address = nb.uri }, opened[2][2])
+      t.eq({ settings = { python = { pythonPath = here .. "/python" } } }, opened[2][3])
+      t.eq({}, opened[2][4], "a server with nothing particular to it is used as it is")
+    end)
+    layer.open = real
+    nb.served = nil
+    if not ok then error(err, 0) end
+  end,
+
+  ["what a language server says of a cell shows on the notebook, where the cell's source is"] = function()
+    local program = attach()
+    local nb = program.ui
+    local found = { { range = { start = { line = 1, character = 4 }, ["end"] = { line = 1, character = 5 } }, severity = 2, message = "y is suspect", code = "sus", source = "made-up" } }
+    program:dispatch(Msg.diagnosed_cell("made-up", "b", found, "utf-16"))
+    program:render()
+    local ns = require("marimo.ui.diagnostics").server_ns("made-up")
+    local first = nb.frame.by_id.b.first
+    local function shown() return vim.tbl_map(function(d) return { d.lnum, d.col, d.end_col, d.severity, d.message, d.code } end, vim.diagnostic.get(nb.buf, { namespace = ns })) end
+    t.eq({ { first, 4, 5, vim.diagnostic.severity.WARN, "y is suspect", "sus" } }, shown())
+    t.eq("z = y * 2", api.nvim_buf_get_lines(nb.buf, first, first + 1, false)[1])
+    -- In the cell's own buffer Neovim's client shows it, so it is not set there a second time.
+    keys("j<CR>")
+    t.eq({}, vim.diagnostic.get(nb.editors.b.buf))
+    program:dispatch(Msg.diagnosed_cell("made-up", "b", {}, "utf-16"))
+    program:render()
+    t.eq({}, shown(), "and goes when the server takes it back")
   end,
 
   ["the editor opens over the notebook window the user is in"] = function()

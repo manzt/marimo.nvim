@@ -67,6 +67,31 @@ end
 --- Items that belong to an execution and go when it does.
 local owned = { "output", "console", "variable", "input" }
 
+--- What a kernel is asked, to learn which Python it runs in, and how its
+--- answer is told from anything else written to a console.
+M.environment_mark = "marimo.nvim:environment:"
+M.environment_code = ([[import sys as _sys, json as _json, socket as _socket; print(%q + _json.dumps({"prefix": _sys.prefix, "executable": _sys.executable, "host": _socket.gethostname()}))]]):format(
+  M.environment_mark
+)
+
+--- Take the kernel's answer from a console record, if this is it.
+---@param model marimo.Model
+---@param record marimo.protocol.Console
+local function note_environment(model, record)
+  local asked, content = model.environment, record.content
+  if not asked or asked.prefix or type(content) ~= "table" or content.kind ~= "text" then return end
+  local execution = model.records.execution[record.execution_id]
+  if not execution or execution.cell_id or execution.runtime_id ~= asked.runtime then return end
+  local at = content.text:find(M.environment_mark, 1, true)
+  if not at then return end
+  local line = content.text:sub(at + #M.environment_mark):match("^[^\n]*")
+  local ok, said = pcall(vim.json.decode, line)
+  if ok and type(said) == "table" and type(said.prefix) == "string" then
+    asked.prefix, asked.executable = said.prefix, type(said.executable) == "string" and said.executable or nil
+    asked.host = type(said.host) == "string" and said.host or nil
+  end
+end
+
 ---@param model marimo.Model
 ---@param event marimo.Event
 local function apply(model, event)
@@ -90,6 +115,7 @@ local function apply(model, event)
   elseif records[name] then
     local record = data[name]
     if name == "cell" then note_change(model, record, data.request_id) end
+    if name == "console" then note_environment(model, record) end
     records[name][record.id] = record
     retain(model, name, record)
   else

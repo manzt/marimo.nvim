@@ -39,6 +39,7 @@ function M.attach(book, host_job)
   local release = lock.hold(book.file)
   program = require("marimo.runtime").start(book, {
     live_edit = config.options.live_edit,
+    language_servers = config.options.language_servers ~= false,
     decisions = config.options.decisions,
     host_job = host_job,
     on_stop = function()

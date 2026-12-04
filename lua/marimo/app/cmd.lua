@@ -50,6 +50,11 @@ local M = {}
 ---@class marimo.Cmd.Detach Close the notebook and stop this loop.
 ---@field type "detach"
 
+---@class marimo.Cmd.Locate Look for a path on this machine.
+---@field type "locate"
+---@field path string
+---@field reply fun(hostname: string, exists: boolean): marimo.Msg Builds the message to send back, from this machine's name and whether the path is here.
+
 ---@alias marimo.Cmd
 ---| marimo.Cmd.Connect
 ---| marimo.Cmd.Disconnect
@@ -60,6 +65,7 @@ local M = {}
 ---| marimo.Cmd.Choose
 ---| marimo.Cmd.Select
 ---| marimo.Cmd.Detach
+---| marimo.Cmd.Locate
 
 ---@return marimo.Cmd.Connect
 function M.connect() return { type = "connect" } end
@@ -115,5 +121,10 @@ function M.select(id, from) return { type = "select", id = id, from = from } end
 
 ---@return marimo.Cmd.Detach
 function M.detach() return { type = "detach" } end
+
+---@param path string
+---@param reply fun(hostname: string, exists: boolean): marimo.Msg
+---@return marimo.Cmd.Locate
+function M.locate(path, reply) return { type = "locate", path = path, reply = reply } end
 
 return M

@@ -48,7 +48,7 @@ M.book = {
 function M.live()
   local app = require("marimo.app.update")
   local Msg = require("marimo.app.msg")
-  local model = app.init(M.book, { live_edit = true, owns_host = false, decisions = {}, session = "me" })
+  local model = app.init(M.book, { live_edit = true, language_servers = true, owns_host = false, decisions = {}, session = "me" })
   app.update(model, Msg.received_events({
     M.event("cell", M.cell("a", "x = 1", 1)),
     M.event("cell", M.cell("b", "y = x + 1\ny", 1)),

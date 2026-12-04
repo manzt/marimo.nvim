@@ -112,9 +112,14 @@ lua/marimo/
 
   ui/                    Frame → Neovim
     notebook.lua  editor.lua  keymaps.lua  images.lua  source_lock.lua
+    diagnostics.lua      marimo's findings and the language servers', through vim.diagnostic
+    lsp.lua              keeps the notebook open on the user's language servers
 
-  lib/                   pure helpers
-    text.lua  markdown.lua  html.lua  media.lua
+  lib/                   helpers that know nothing of marimo
+    text.lua  markdown.lua  html.lua  media.lua  uri.lua
+    notebook_lsp/        LSP's notebook model for Neovim's client
+      wire.lua             pure: what to say to a server
+      init.lua             the servers, and the proxy on each connection
 scripts/codegen.lua      nvim -l scripts/codegen.lua
 protocol/openapi.json    vendored from marimo 53502d58e, the experimental contract
 tests/                   nvim -l tests/run.lua
@@ -224,7 +229,7 @@ edit, merge, conflict, run, save, restructure, launch and detach.
 
 ## Language server
 
-Two features, built on one piece of data. The data and marimo's own diagnostics are built; notebook sync is not.
+Two features, built on one piece of data: marimo's own diagnostics, and the user's language servers in cells.
 
 ### The data: marimo's analysis
 
@@ -255,42 +260,81 @@ A code action that makes the name local to the cell (`x` to `_x`). Put off until
 
 ### Notebook sync for the user's servers
 
-Cells can use a name above the cell that defines it, so a server that reads cells in display order reports false errors. LSP's notebook model takes a list of cell documents and servers analyse them in the order the client sends, so the plugin sends them in dependency order, a topological sort of `parents`.
+Built, then written again once it worked. The first version grew by one fix per defect found in use; the second keeps what was learned and has one way of doing each thing.
 
-Neovim has no notebook sync. It knows the method names, does not advertise the capability, and sends `textDocument/didOpen` for each attached buffer. It also does not attach the user's servers to cells, since `vim.lsp.enable` skips a buffer with a `buftype`. So the plugin starts the clients itself, through a layer that sits on the connection.
+Cells can use a name above the cell that defines it, so a server that reads cells in display order reports false errors. LSP's notebook model takes a list of cell documents and servers analyse them in the order the client sends, so the plugin sends them in dependency order.
 
-That layer is generic: it knows nothing of marimo, ty or ruff (`lib/notebook_lsp.lua`).
+Neovim has no notebook sync. It sends `textDocument/didOpen` for each attached buffer, and `vim.lsp.enable` skips a buffer with a `buftype`, so the user's servers never see a cell. The plugin starts clients itself, through a layer on the connection.
 
-- For each enabled config for the cells' filetype (`vim.lsp.get_configs`), it starts a second client under its own name, with the user's `cmd`, `settings` and `capabilities`, and with `cmd` wrapped. An already running client cannot be wrapped, and `vim.lsp.start` would reuse it and send cells as ordinary files.
-- It adds the notebook capability to `initialize` and reads `notebookDocumentSync` from the answer. A server that does not offer it, or whose selector does not match the notebook, is given no cells: nothing is better than false errors. ty 1.0.0 and ruff 0.17.6 both offer it, for any notebook whose cells are Python.
-- It turns `textDocument/didOpen`, `didChange` and `didClose` for a cell's URI into `notebookDocument` messages, and keeps the notebook's version.
-- It is given the whole notebook as data, `{ uri, type, cells = { { uri, language, text } }, settled }`, cells in the order the server should read them, and sends the difference from what the server holds. Which order that is belongs to the caller; dependency order is marimo's, and another kind of notebook would send display order.
+**The layer** (`lib/notebook_lsp/`) knows nothing of marimo or of any server. It is given a notebook as data, `{ uri, type, cells = { { uri, language, text } } }`, cells in reading order, and gives back a book: `book:update(notebook)`, `book:attach(buf)`, `book:close()`.
 
-The app derives that value from the model, as it derives a Frame: text from drafts where there are any and from the host's cells otherwise, order from the analysis.
+- `wire.lua` is pure. It works out what to say: whether a server asked for the notebook, each cell's version, and the one notification that takes what the server holds to what it should hold (one splice and the text that changed).
+- `init.lua` holds the servers and does the sending. For each enabled config for the cells' filetype there is a second client, `<name>+notebook`, with the user's command and settings, its connection a proxy.
+- A server that does not take the notebook is not given it, is stopped if it has no other, and is not started for that kind of notebook again.
 
-### A pending document
+**A cell's text has one source at a time.** With no buffer it is the text the app gives. Once the cell has a buffer the buffer speaks for it: Neovim's own `didOpen` and `didChange` become changes to the notebook, with Neovim's version, and the app's text for that cell is not read. This is so that order holds. Neovim sends a buffer's pending change before any request about it, so a hover or a completion is never answered from older text than the user sees. Sending the app's text for an open cell instead would race those requests.
 
-The server's notebook may be ahead of the host. Text goes to the server as it is typed; the order follows when the host has accepted the text and analysed it. The document is `settled` when no draft is unsent and the analysis is of the document's current etag, and pending otherwise.
+**Diagnostics come one way: pushed.** The layer tells each server the client cannot pull, whatever Neovim can do, and hides a server's offer to be pulled from Neovim. ty, ruff and pyrefly were each tried: told so, each pushes for every cell of the notebook, on open and after a change to any cell. What a server last said of a cell goes to the app, and goes on to Neovim only for a cell with a buffer (Neovim would make a buffer for any name it is sent); a cell that gains a buffer is handed what was already said.
 
-While it is pending the order may be wrong for the text, so a name just used can be reported as undefined for a moment. Diagnostics are shown as they come all the same, and nothing is held back: the user asked that it feel snappy, and a held answer is a slow one. When a notebook settles with a new order the layer asks Neovim to pull again (`workspace/diagnostic/refresh`), since a reorder changes no buffer and Neovim pulls only for a buffer that changed. That pull is what takes the false error away.
+The first version let Neovim pull as well. That needed a rule for a server that both pushes and answers (ty: show which?), a request to Neovim to pull again after any change no buffer made, and it behaved differently on stable, which pulls only for a buffer on screen. A server that only answers pulls showed nothing on the notebook. One path has none of these. What it costs: a server that never pushes shows nothing. None is known.
 
-It does not always settle: with live edit off a draft waits for a save or a run, a draft in conflict is not sent, a cycle has no order, and a host without `parents` gives none. Display order is the fallback.
+**In the loop.** What a server says of a cell is a message (`diagnosed_cell`), kept in the model by server and cell. The view places it in the cell's source, by what the server counts positions in, with the code that places marimo's own. `ui/diagnostics.lua` draws both on the notebook, each source under a namespace of its own. In a cell's own buffer Neovim's client shows a server's findings, under the client's namespace, where a code action looks for them.
+
+**The app** derives the notebook value in the view (`Frame.document`): text from a draft where there is one, and the reading order from the analysis: each cell after its `parents`, otherwise as shown (no analysis, a cell the analysis does not know, around a cycle). The notebook is named by its file's URI where it has one.
+
+**`ui/lsp.lua`** keeps the notebook open on the servers to match the frame: it opens it, gives the layer the document when it changes and each cell's buffer, and closes and opens it again when the kernel's Python changes.
+
+Nothing is held while the host catches up. Text reaches the server as it is typed; the order follows when the host has analysed it. For that moment a name just used may be reported as undefined. The user asked that it feel snappy.
+
+### Per server
+
+What is particular to a server is in one place, the config's `language_servers`, by the name of the server's config:
+
+- `python`: the settings that tell it which Python the kernel runs in. LSP has no word for it. ty (`ty.configuration.environment.python`) and pyrefly (`python.pythonPath`) are there, both tried.
+- `fileless`: give it the notebook under its `marimo://` name. See below; ty.
+
+A server not named is used as it is. `language_servers = false` gives cells to none, and then no code is run in the kernel on their account.
+
+### The kernel's Python
+
+A server should read the packages the code imports. The host has no word for which Python a kernel runs in (its `Runtime` says only marimo's version), so when a kernel is ready the plugin asks it, once, with a line of code run outside any cell (`runtime.execute`): `sys.prefix`, `sys.executable` and the machine's name, printed after a mark and read from the console record of an execution that has no cell.
+
+The Python is used only if a server here can read it. That is decided in the loop: when the kernel has answered, an effect looks for the prefix on this machine (`Cmd.locate`) and says this machine's name, and `update` compares. A kernel on another machine, or a prefix that is not here, leaves the servers to find a Python themselves and the user is told why, once. The view gives `Frame.python` only for a Python that passed.
+
+ty reads the setting when it starts and not after (a later `workspace/didChangeConfiguration` changed nothing in 1.0.0). So each set of settings has servers of its own: when the kernel's Python becomes known or changes, the notebook is closed on its servers and opened on servers started for that one, and the cells' buffers move with it. With a kernel already running at attach, that is two starts.
+
+### The address a server is given for the notebook
+
+A server is told the notebook is the file it is saved in (`file://…/nb.py`), which ruff needs: under any other address it says nothing. ty is the exception, marked `fileless` in the config, and is given the notebook's `marimo://` name.
+
+ty renames nothing whose definition is in a file it does not count as part of the project (`can_rename` in its `ty_ide/src/rename.rs`), and a cell's file is the notebook's. A notebook git ignores, by `.gitignore` or `.git/info/exclude`, is not part of the project; neither is one whose file ty has not seen on disk. In either, every rename in every cell was answered with nothing, and Neovim said "Nothing to rename". A document with no file ty always counts. Tried with ty 1.0.0, both ways: hover, definition, references and diagnostics answer the same under either address, and rename works under the `marimo://` one whatever git says of the file.
+
+The other way tried, ty's `src.respect-ignore-files = false`, also works. It was not taken: it makes every ignored file part of the project, so a rename could edit them, and it does nothing for a file ty has not seen.
+
+Not looked at: ty's per-file `overrides` in a project's config, which match on a path, cannot match a notebook with no file.
+
+ty still refuses two renames, in a cell as in a file: a module's name where it is imported, and a name defined outside the project.
+
+### Servers tried
+
+| server | takes these notebooks | kernel's Python |
+| --- | --- | --- |
+| ty 1.0.0 | yes; reorder, edits, added and removed cells all tried; given the `marimo://` name, or it will not rename in an ignored file | yes, at start only |
+| ruff 0.17.6 | yes, under a file URI | not needed |
+| pyrefly 1.5.2 | yes; rename across cells tried inside Neovim | set; resolving from it not tried inside Neovim |
+| pylsp 1.15, jedi-language-server 0.20, zuban 0.11 | offer it; not tried further | no setting given |
+| basedpyright 1.40 | offers it for `jupyter-notebook` only, and said nothing of a cell even so | no |
+| pyright | does not | |
 
 ### Not solved
 
+- A jump from a cell to another document (a definition) is refused: the cell's window has `'winfixbuf'`. A rename reaches only cells that have a buffer. A hover in a cell of one line fails to open. These are next.
 - Cell-private `_` names are local to a cell in marimo and shared in a notebook server, which misses errors marimo would raise.
-- The host does not say which Python the kernel uses, so a sandboxed notebook's imports do not resolve.
-- Only open cells have buffers, and Neovim pulls only for buffers, so only open cells get a server's diagnostics. A result that names a cell with no buffer (definition, rename) needs that cell's buffer made from the model on demand.
-- A server that pushes diagnostics names cells Neovim has no buffer for, and Neovim adds a buffer for any name it is sent. The layer has to keep those back.
-- Reordering an open notebook (`notebookDocument/didChange` with a change of structure) is untested with any server. Closing and opening the notebook again is the fallback.
-
-### Order of work
-
-1. The spec, the types, and `analysis` in the model. Done.
-2. marimo's diagnostics. Done.
-3. The layer, against a server made up in the test process, then ty and ruff.
-4. Reordering, and the pending document.
-5. Cells with no buffer: results that name them, and their diagnostics on the notebook view.
+- A server that never pushes diagnostics, even told the client cannot pull, shows none. None is known.
+- A server that dies is not started again until the notebook is opened on its servers again.
+- The question put to the kernel waits its turn behind a running cell, and other clients of the host may see it as a scratch run.
+- The same-machine test is by name. Two machines with one name and one path would pass it.
+- A change of display order alone restarts nothing and reorders nothing unless the dependencies change, which is right, but a host that sends no `parents` gives display order and false errors.
 
 ## Open questions
 

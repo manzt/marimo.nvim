@@ -22,7 +22,7 @@ local handlers = {}
 
 --- The model for a notebook that was just attached, and what to do first.
 ---@param book marimo.Book
----@param opts { live_edit: boolean, owns_host: boolean, decisions: table<string, string>, session: string }
+---@param opts { live_edit: boolean, language_servers: boolean, owns_host: boolean, decisions: table<string, string>, session: string }
 ---@return marimo.Model
 ---@return marimo.Cmd[]
 function M.init(book, opts) return Model.new(book, opts), { Cmd.connect() } end
@@ -152,6 +152,58 @@ end
 
 -- The host ------------------------------------------------------------------
 
+--- Learn which Python the kernel runs in, for the language servers: ask a
+--- kernel that is ready, once, and when it has answered, look for what it
+--- named on this machine. The host has no word for it, so the kernel is
+--- asked in code, and answers on its console (`remote.environment_code`).
+---@param model marimo.Model
+---@return marimo.Cmd[]
+local function find_python(model)
+  local kernel = Model.kernel(model)
+  if not model.language_servers or not kernel or (kernel.state or {}).status ~= "ready" or not model.ops["runtime.execute"] then return {} end
+  local known, runtime = model.environment, kernel.id
+  if not known or known.runtime ~= runtime then
+    model.environment = { runtime = runtime }
+    return { Cmd.request("runtime.execute", function(result) return Msg.got_environment_reply(result, runtime) end, { body = { code = remote.environment_code } }) }
+  end
+  if known.prefix and known.here == nil and not known.looking then
+    known.looking = true
+    return { Cmd.locate(known.prefix, function(hostname, exists) return Msg.got_python_lookup(runtime, hostname, exists) end) }
+  end
+  return {}
+end
+
+function handlers.got_environment_reply() return {} end -- refused or not: the answer, if any, is on the stream
+
+function handlers.got_python_lookup(model, msg)
+  local known = model.environment
+  if not known or known.runtime ~= msg.runtime or known.here ~= nil then return {} end
+  local why
+  if known.host and known.host ~= msg.hostname then
+    why = ("The kernel runs on another machine (%s)"):format(known.host)
+  elseif not msg.exists then
+    why = ("The kernel's Python (%s) is not on this machine"):format(known.prefix)
+  end
+  known.looking, known.here = nil, why == nil
+  if not why or model.python_notice == why then return {} end
+  model.python_notice = why
+  return { Cmd.notify(why .. "; language servers use the Python they find themselves") }
+end
+
+-- Language servers -------------------------------------------------------------
+
+function handlers.diagnosed_cell(model, msg)
+  local cells = model.served[msg.server] or {}
+  model.served[msg.server] = cells
+  cells[msg.cell] = #msg.diagnostics > 0 and { encoding = msg.encoding, items = msg.diagnostics } or nil
+  return {}
+end
+
+function handlers.restarted_servers(model)
+  model.served = {}
+  return {}
+end
+
 function handlers.received_events(model, msg)
   if model.phase == "closed" then return {} end
   remote.apply(model, msg.events)
@@ -164,6 +216,7 @@ function handlers.received_events(model, msg)
     cmds[#cmds + 1] = Cmd.select(model.jump)
     model.jump = nil
   end
+  vim.list_extend(cmds, find_python(model))
   return vim.list_extend(cmds, resume_run(model))
 end
 

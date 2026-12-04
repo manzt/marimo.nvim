@@ -229,6 +229,103 @@ return {
     t.eq({ 0, 0, 0, 13 }, { a[1].lnum, a[1].col, a[1].end_lnum, a[1].end_col })
   end,
 
+  ["a language server is given every cell's text as it is here, each cell after the cells it depends on"] = function()
+    local model = t.live()
+    update(model, Msg.received_events({ t.event("cell", t.cell("c", "w = y", 1)), t.event("document", t.document({ "a", "b", "c" }, 2)) }))
+    local function read() return vim.tbl_map(function(cell) return cell.uri:match("([^/]+)%.py$") end, view(model, { width = 60 }).document.cells) end
+    local function analysed(parents)
+      local cells = {}
+      for id, of in pairs(parents) do
+        cells[id] = { defs = {}, refs = {}, parents = of, diagnostics = {} }
+      end
+      update(model, Msg.received_events({ t.event("analysis", { notebook_id = "n1", document_etag = "d2", cells = cells }) }))
+    end
+    t.eq({ "a", "b", "c" }, read(), "as shown, with no analysis")
+    analysed({ a = { "c" }, b = {}, c = { "b" } }) -- a reads from c, which reads from b
+    t.eq({ "b", "c", "a" }, read())
+    analysed({ a = { "b" }, b = { "a" }, c = {} })
+    t.eq({ "b", "a", "c" }, read(), "a cycle has no order; every cell is still there, once")
+    analysed({ a = { "gone", "c" } })
+    t.eq({ "c", "a", "b" }, read(), "a cell the analysis does not know keeps its place")
+    local document = view(model, { width = 60 }).document
+    t.eq({ "marimo://host.json/n1", "marimo-notebook", "marimo://host.json/n1/cell/c.py", "python", "w = y" }, { document.uri, document.type, document.cells[1].uri, document.cells[1].language, document.cells[1].text })
+    update(model, Msg.opened_editor("c"))
+    update(model, Msg.changed_draft("c", "w = y + 1"))
+    t.eq("w = y + 1", view(model, { width = 60 }).document.cells[1].text, "a draft is the cell's text")
+    model.book = vim.tbl_extend("force", model.book, { file = "/work/demo.py" })
+    t.eq("file:///work/demo.py", view(model, { width = 60 }).document.uri, "named for the file, where a server looks for the project")
+  end,
+
+  ["what a language server says of a cell is placed in the cell's source, by what the server counts in"] = function()
+    local model = t.live()
+    local function range(l1, c1, l2, c2) return { start = { line = l1, character = c1 }, ["end"] = { line = l2, character = c2 } } end
+    update(model, Msg.received_events({ t.event("cell", { id = "a", notebook_id = "n1", version = 9, code = 'name = "é𝄞" + nope', config = {} }) }))
+    -- `nope` starts after 12 UTF-16 units, 11 code points, 16 bytes.
+    update(model, Msg.diagnosed_cell("sixteen", "a", { { range = range(0, 15, 0, 19), severity = 1, message = "unknown name", code = "E1", source = "S" } }, "utf-16"))
+    update(model, Msg.diagnosed_cell("thirty-two", "a", { { range = range(0, 14, 0, 18), severity = 2, message = { kind = "markdown", value = "unknown *name*" } }, { range = range(7, 0, 7, 3), message = "past the end" } }, "utf-32"))
+    local served = view(model, { width = 60 }).cells.a.served
+    t.eq({ { lnum = 0, col = 18, end_lnum = 0, end_col = 22, severity = "error", message = "unknown name", source = "S", code = "E1" } }, served.sixteen)
+    t.eq({ 18, 22, "warning", "unknown *name*", "thirty-two" }, { served["thirty-two"][1].col, served["thirty-two"][1].end_col, served["thirty-two"][1].severity, served["thirty-two"][1].message, served["thirty-two"][1].source })
+    t.eq({ 0, "error" }, { served["thirty-two"][2].lnum, served["thirty-two"][2].severity }, "kept inside the text, and an error when the server does not say")
+    -- A server says of the whole cell each time, and nothing is nothing.
+    update(model, Msg.diagnosed_cell("sixteen", "a", {}, "utf-16"))
+    t.eq(nil, view(model, { width = 60 }).cells.a.served.sixteen)
+    update(model, Msg.restarted_servers())
+    t.eq({}, view(model, { width = 60 }).cells.a.served)
+  end,
+
+  ["a kernel that becomes ready is asked which Python it runs in, once, and its answer is read from its console"] = function()
+    local model = t.live()
+    model.ops["runtime.execute"] = true
+    local function runtime(id, status, at) return t.event("runtime", { id = id, notebook_id = "n1", created_at = at, state = { status = status } }) end
+    local function asks(cmds)
+      return #vim.tbl_filter(function(cmd) return cmd.type == "request" and cmd.op == "runtime.execute" end, cmds)
+    end
+    local function says(runtime_id, cell, text)
+      return {
+        t.event("execution", { id = "e-" .. runtime_id, run_id = "r1", runtime_id = runtime_id, cell_id = cell, state = { status = "running" } }),
+        t.event("console", { id = "c-" .. runtime_id, execution_id = "e-" .. runtime_id, seq = 1, content = { kind = "text", stream = "stdout", text = text } }),
+      }
+    end
+    t.eq(0, asks(update(model, Msg.received_events({ runtime("k1", "starting", "1") }))), "not before it is ready")
+    local cmds = update(model, Msg.received_events({ runtime("k1", "ready", "1") }))
+    t.eq(1, asks(cmds))
+    t.eq(true, cmds[#cmds].body.code:find("sys.prefix", 1, true) ~= nil)
+    t.eq(0, asks(update(model, Msg.received_events({ runtime("k1", "ready", "1") }))), "once")
+    t.eq(nil, view(model, { width = 60 }).python, "unknown until it answers")
+    local answer = 'marimo.nvim:environment:{"prefix": "/envs/k1", "executable": "/envs/k1/bin/python", "host": "box"}\n'
+    t.eq({}, update(model, Msg.received_events(says("k1", "a", answer))), "a cell that prints the same words is not the answer")
+    -- It names a path. Whether that is a path on this machine is looked for, once.
+    local look = update(model, Msg.received_events(says("k1", nil, answer)))
+    t.eq({ 1, "locate", "/envs/k1" }, { #look, look[1].type, look[1].path })
+    t.eq({}, update(model, Msg.received_events({ runtime("k1", "ready", "1") })))
+    t.eq(nil, view(model, { width = 60 }).python, "not a Python a server here can read until it is found here")
+    t.eq({}, update(model, look[1].reply("box", true)))
+    t.eq({ prefix = "/envs/k1", executable = "/envs/k1/bin/python" }, view(model, { width = 60 }).python)
+    -- Another kernel takes its place: its Python is not known until it has been asked.
+    t.eq(1, asks(update(model, Msg.received_events({ runtime("k2", "ready", "2") }))))
+    t.eq(nil, view(model, { width = 60 }).python)
+    -- This one runs on another machine, where the same path is another directory or none.
+    look = update(model, Msg.received_events(says("k2", nil, 'marimo.nvim:environment:{"prefix": "/envs/k2", "host": "elsewhere"}\n')))
+    local told = update(model, look[1].reply("box", true))
+    t.eq({ 1, "notify", true }, { #told, told[1].type, told[1].text:find("another machine (elsewhere)", 1, true) ~= nil })
+    t.eq(nil, view(model, { width = 60 }).python, "servers are left to find a Python themselves")
+    -- And this one names a path that is not here.
+    update(model, Msg.received_events({ runtime("k3", "ready", "3") }))
+    look = update(model, Msg.received_events(says("k3", nil, 'marimo.nvim:environment:{"prefix": "/envs/k3", "host": "box"}\n')))
+    told = update(model, look[1].reply("box", false))
+    t.eq({ true, nil }, { told[1].text:find("/envs/k3", 1, true) ~= nil, view(model, { width = 60 }).python })
+    -- The user is told why once, not for every kernel.
+    update(model, Msg.received_events({ runtime("k4", "ready", "4") }))
+    look = update(model, Msg.received_events(says("k4", nil, 'marimo.nvim:environment:{"prefix": "/envs/k3", "host": "box"}\n')))
+    t.eq({}, update(model, look[1].reply("box", false)))
+    model.language_servers = false
+    t.eq(0, asks(update(model, Msg.received_events({ runtime("k5", "ready", "5") }))), "no code is run in a kernel for language servers that are turned off")
+    model.language_servers = true
+    model.ops["runtime.execute"] = nil
+    t.eq(0, asks(update(model, Msg.received_events({ runtime("k6", "ready", "6") }))), "a host that does not let a client run code is not asked")
+  end,
+
   ["a runtime that fails to start ends the wait"] = function()
     local model = t.live()
     local run = update(model, Msg.invoked_run_cell("a", false))[1]

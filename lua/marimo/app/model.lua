@@ -64,6 +64,10 @@ local M = {}
 ---@field undo marimo.Step[][] What takes back each change the user made to the notebook's cells, latest last.
 ---@field redo marimo.Step[][] What makes again each change the user took back.
 ---@field analysis? marimo.protocol.Analysis What the host makes of the code: each cell's names, its dependencies and its diagnostics, for the revision it names. Nil on a host that does not publish it.
+---@field language_servers boolean Cells are given to language servers, so the kernel is asked which Python it runs in.
+---@field environment? marimo.Environment The Python a kernel runs in, once that kernel has been asked.
+---@field python_notice? string Why the kernel's Python cannot be read from this machine, as the user was last told.
+---@field served table<string, table<string, marimo.Served>> What each language server last said of each cell, by server and cell id.
 ---@field pending_run? marimo.PendingRun
 ---@field decisions table<string, string> Answers to host decisions, by decision id.
 
@@ -73,7 +77,7 @@ function M.records()
 end
 
 ---@param book marimo.Book
----@param opts { live_edit: boolean, owns_host: boolean, decisions: table<string, string>, session: string }
+---@param opts { live_edit: boolean, language_servers: boolean, owns_host: boolean, decisions: table<string, string>, session: string }
 ---@return marimo.Model
 function M.new(book, opts)
   local ops = {}
@@ -84,6 +88,8 @@ function M.new(book, opts)
     book = book,
     ops = ops,
     live_edit = opts.live_edit,
+    language_servers = opts.language_servers,
+    served = {},
     owns_host = opts.owns_host,
     decisions = vim.deepcopy(opts.decisions),
     phase = "connecting",
@@ -109,6 +115,32 @@ function M.kernel(model)
     if not latest or (runtime.created_at or "") > (latest.created_at or "") then latest = runtime end
   end
   return latest
+end
+
+---@class marimo.Environment
+---@field runtime string The kernel that was asked.
+---@field prefix? string Its `sys.prefix`, once it has answered.
+---@field executable? string Its `sys.executable`.
+---@field host? string The name of the machine it runs on.
+---@field looking? boolean This machine is being searched for `prefix`.
+---@field here? boolean `prefix` is a path on this machine, and the kernel runs on it. Nil until looked for.
+
+---@class marimo.Served What a language server last said of a cell.
+---@field encoding string What the positions count in.
+---@field items table[] LSP diagnostics.
+
+--- The Python the notebook's code runs in, where a language server on this
+--- machine can read it: that of its kernel, when there is one ready that
+--- has said, and what it said is here. A kernel may run on another machine
+--- or in a container, where the same path is another directory or none.
+--- A server reads the same packages from it that the code imports.
+---@param model marimo.Model
+---@return { prefix: string, executable?: string }?
+function M.python(model)
+  local kernel, known = M.kernel(model), model.environment
+  if not kernel or not known or not known.here then return nil end
+  if known.runtime ~= kernel.id or (kernel.state or {}).status ~= "ready" then return nil end
+  return { prefix = known.prefix, executable = known.executable }
 end
 
 --- The cell `step` places from `id` in display order, clamped to the ends.

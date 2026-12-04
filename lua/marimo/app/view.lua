@@ -8,6 +8,7 @@ local freshness = require("marimo.app.freshness")
 local markdown = require("marimo.lib.markdown")
 local media = require("marimo.lib.media")
 local text = require("marimo.lib.text")
+local uri = require("marimo.lib.uri")
 
 local M = {}
 
@@ -19,7 +20,7 @@ local M = {}
 ---@field last integer The blank row that separates this cell from the next.
 ---@field lines string[] The cell's source.
 
----@class marimo.Diagnostic Something the host found wrong with a cell, placed in the cell's own source. Rows and byte columns from zero.
+---@class marimo.Diagnostic Something the host or a language server found wrong with a cell, placed in the cell's own source. Rows and byte columns from zero.
 ---@field lnum integer
 ---@field col integer
 ---@field end_lnum integer
@@ -27,7 +28,7 @@ local M = {}
 ---@field severity "error"|"warning"|"information"|"hint"
 ---@field message string
 ---@field source string
----@field code string
+---@field code? string|integer
 
 ---@class marimo.CellView
 ---@field sign? { [1]: string, [2]: string } Gutter text and highlight.
@@ -38,6 +39,7 @@ local M = {}
 ---@field editable boolean The cell can be opened for editing.
 ---@field input? marimo.protocol.Input A prompt the running code is waiting on.
 ---@field diagnostics marimo.Diagnostic[] What the host's analysis found wrong with the cell.
+---@field served table<string, marimo.Diagnostic[]> What each language server finds wrong with it, by server.
 ---@field waiting? string Why the cell has not started, when it was asked to run and the host has not taken the run yet.
 ---@field image? { png: string, rows: integer, width: integer, height: integer } A PNG to draw under the text rows: the rows to give it, and its size in pixels.
 
@@ -50,6 +52,8 @@ local M = {}
 ---@field modified boolean
 ---@field status string What the notebook is doing, in a few words: its connection until it is live, then its kernel.
 ---@field drafts table<string, { text: string, orphan: boolean, modified: boolean }> Text each editor buffer should hold.
+---@field document marimo.lsp.Notebook The notebook as a language server should read it.
+---@field python? { prefix: string, executable?: string } The Python the notebook's kernel runs in, when one is running, has said, and what it said is on this machine.
 
 ---@class marimo.ViewEnv What the view needs to know about the screen.
 ---@field width integer Display cells available for output.
@@ -91,18 +95,55 @@ local function output_rows(shown, width)
   return rows
 end
 
---- A position the host gives, as a row and a byte column in the source as
---- it is here. The host counts UTF-16 units, in the text it analysed; the
---- text here may be a draft that has moved on, so the position is kept inside it.
+--- A position the host or a language server gives, as a row and a byte
+--- column in the source as it is here. The host counts UTF-16 units, and a
+--- server says what it counts. Either counted in the text it had, and the
+--- text here may be a draft that has moved on, so the position is kept
+--- inside it.
 ---@param source string[]
----@param position marimo.protocol.Position
+---@param position { line: integer, character: integer }
+---@param encoding? string What `character` counts; UTF-16 units when not said.
 ---@return integer row
 ---@return integer col
-local function locate(source, position)
+local function locate(source, position, encoding)
   local row = math.max(0, math.min(position.line, #source - 1))
   local line = source[row + 1] or ""
-  local ok, col = pcall(vim.str_byteindex, line, "utf-16", position.character, false)
+  local ok, col = pcall(vim.str_byteindex, line, encoding or "utf-16", position.character, false)
   return row, ok and col or #line
+end
+
+local lsp_severities = { "error", "warning", "information", "hint" }
+
+--- What each language server last said of a cell, placed in the cell's
+--- source as it is here.
+---@param model marimo.Model
+---@param id string
+---@param source string[]
+---@return table<string, marimo.Diagnostic[]> by_server
+local function served(model, id, source)
+  local out = {}
+  for server, cells in pairs(model.served) do
+    local said = cells[id]
+    if said then
+      local list = {}
+      for _, item in ipairs(said.items) do
+        local lnum, col = locate(source, item.range.start, said.encoding)
+        local end_lnum, end_col = locate(source, item.range["end"], said.encoding)
+        list[#list + 1] = {
+          lnum = lnum,
+          col = col,
+          end_lnum = end_lnum,
+          end_col = end_col,
+          severity = lsp_severities[item.severity] or "error",
+          message = type(item.message) == "table" and item.message.value or item.message,
+          source = item.source or server,
+          code = item.code,
+        }
+      end
+      out[server] = list
+    end
+  end
+  return out
 end
 
 --- What the host's analysis found wrong with a cell. A finding names the
@@ -153,6 +194,54 @@ local function diagnose(model, id, source, numbers)
     }
   end
   return out
+end
+
+--- The order a language server should read the cells in. A cell may use a
+--- name that a cell below it defines, and a server reads a notebook from
+--- the top, so each cell is put after the cells it depends on. Otherwise
+--- the cells keep the order they are shown in: with no analysis, for a
+--- cell the analysis does not know yet, and around a cycle.
+---@param model marimo.Model
+---@return string[]
+local function reading_order(model)
+  local order, analysis = model.doc.order, model.analysis
+  if not analysis then return order end
+  local place, placed, visiting, out = {}, {}, {}, {}
+  for at, id in ipairs(order) do
+    place[id] = at
+  end
+  local function put(id)
+    if placed[id] or visiting[id] then return end
+    visiting[id] = true
+    local cell = analysis.cells[id]
+    local parents = vim.tbl_filter(function(parent) return place[parent] ~= nil end, cell and cell.parents or {})
+    table.sort(parents, function(a, b) return place[a] < place[b] end)
+    for _, parent in ipairs(parents) do
+      put(parent)
+    end
+    visiting[id], placed[id] = nil, true
+    out[#out + 1] = id
+  end
+  for _, id in ipairs(order) do
+    put(id)
+  end
+  return out
+end
+
+--- The notebook as a document for a language server: every cell's text as
+--- it is here, in the order to read them. It is named for the notebook's
+--- file where there is one, since a server finds a project by the path.
+---@param model marimo.Model
+---@return marimo.lsp.Notebook
+local function document(model)
+  local book = model.book
+  local name = uri.notebook(book.host.key, book.id)
+  local cells = {}
+  for _, id in ipairs(reading_order(model)) do
+    local cell, draft = model.records.cell[id], model.drafts[id]
+    cells[#cells + 1] = { uri = uri.cell(name, id), language = "python", text = draft and draft.text or cell.code or "" }
+  end
+  return { uri = book.file and uri.from_fname(book.file) or name, type = "marimo-notebook", cells = cells }
 end
 
 local phases = {
@@ -262,6 +351,7 @@ function M.view(model, env)
       sign = waiting[id] and state ~= "conflict" and signs.queued or signs[state],
       waiting = waiting[id] and (progress(model) or "waiting for kernel"):lower() or nil,
       diagnostics = diagnose(model, id, source, numbers),
+      served = served(model, id, source),
       -- A disabled cell does not run when its inputs change.
       needs_run = reason ~= nil and not (cell.config.disabled and reason == "inputs changed"),
       settling = state == "stale" and reason ~= "previous runtime",
@@ -273,6 +363,8 @@ function M.view(model, env)
     }
   end
   lines[#lines + 1] = "" -- a cursor stop below all output
+  frame.document = document(model)
+  frame.python = Model.python(model)
   for id, draft in pairs(model.drafts) do
     frame.drafts[id] = {
       text = draft.text,

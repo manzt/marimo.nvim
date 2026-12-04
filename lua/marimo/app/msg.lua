@@ -11,6 +11,7 @@
 --   invoked_                     the user ran a command or its key
 --   answered_, chose_,           the user responded to a prompt
 --   dismissed_
+--   diagnosed_, restarted_       a language server, or the editor's handling of them
 --
 -- A message never says what to do about it; that is `update`'s decision.
 -- Every field is required. Build messages only with these constructors: the
@@ -83,6 +84,48 @@ function M.got_save_reply(result) return { type = "got_save_reply", result = res
 ---@param run marimo.PendingRun
 ---@return marimo.Msg.GotRunReply
 function M.got_run_reply(result, run) return { type = "got_run_reply", result = result, run = run } end
+
+---@class marimo.Msg.GotEnvironmentReply The host answered a request to ask the kernel which Python it runs in. The answer itself comes on the stream.
+---@field type "got_environment_reply"
+---@field result marimo.Result
+---@field runtime string
+
+---@param result marimo.Result
+---@param runtime string
+---@return marimo.Msg.GotEnvironmentReply
+function M.got_environment_reply(result, runtime) return { type = "got_environment_reply", result = result, runtime = runtime } end
+
+---@class marimo.Msg.GotPythonLookup This machine was searched for the Python a kernel says it runs in.
+---@field type "got_python_lookup"
+---@field runtime string The kernel.
+---@field hostname string This machine's name.
+---@field exists boolean The kernel's `sys.prefix` is a path here.
+
+---@param runtime string
+---@param hostname string
+---@param exists boolean
+---@return marimo.Msg.GotPythonLookup
+function M.got_python_lookup(runtime, hostname, exists) return { type = "got_python_lookup", runtime = runtime, hostname = hostname, exists = exists } end
+
+---@class marimo.Msg.DiagnosedCell A language server said what it finds wrong with a cell. It says so of the whole cell each time.
+---@field type "diagnosed_cell"
+---@field server string
+---@field cell string
+---@field diagnostics table[] As the server sent them: LSP diagnostics.
+---@field encoding string What their positions count in: "utf-8", "utf-16" or "utf-32".
+
+---@param server string
+---@param cell string
+---@param diagnostics table[]
+---@param encoding string
+---@return marimo.Msg.DiagnosedCell
+function M.diagnosed_cell(server, cell, diagnostics, encoding) return { type = "diagnosed_cell", server = server, cell = cell, diagnostics = diagnostics, encoding = encoding } end
+
+---@class marimo.Msg.RestartedServers The notebook was taken off its language servers. Nothing they said of it stands.
+---@field type "restarted_servers"
+
+---@return marimo.Msg.RestartedServers
+function M.restarted_servers() return { type = "restarted_servers" } end
 
 ---@class marimo.Msg.GotStartReply The host answered a request to start a runtime.
 ---@field type "got_start_reply"
@@ -397,5 +440,9 @@ function M.dismissed_decision(decision) return { type = "dismissed_decision", de
 ---| marimo.Msg.AnsweredInput
 ---| marimo.Msg.ChoseOption
 ---| marimo.Msg.DismissedDecision
+---| marimo.Msg.GotEnvironmentReply
+---| marimo.Msg.GotPythonLookup
+---| marimo.Msg.DiagnosedCell
+---| marimo.Msg.RestartedServers
 
 return M

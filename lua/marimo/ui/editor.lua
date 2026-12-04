@@ -205,7 +205,7 @@ end
 ---@param code string
 ---@return marimo.ui.Editor
 local function create(nb, id, code)
-  local name = ("%s/cell/%s.py"):format(nb.uri, uri.encode(id))
+  local name = uri.cell(nb.uri, id)
   -- A draft kept from an earlier attachment still holds this name. It may
   -- carry unsent work, so move it aside rather than write over it.
   local kept = uri.buffer(name)
@@ -261,6 +261,7 @@ local function create(nb, id, code)
   on("BufWinLeave", function() nb:left() end)
   on("BufWipeout", function() nb.editors[id] = nil end)
   require("marimo.ui.keymaps").cell(nb, id, buf)
+  require("marimo.ui.lsp").attach(nb, buf)
   return cell
 end
 
