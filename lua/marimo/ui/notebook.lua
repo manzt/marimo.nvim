@@ -412,7 +412,7 @@ function Notebook:reselect()
   api.nvim__redraw({ buf = self.buf, valid = false })
   -- Leaving a cell another client changed is taken as having seen the change.
   local seen = left and self.frame.cells[left]
-  if seen and seen.changed then self.program:dispatch(Msg.left_cell(left)) end
+  if left and seen and seen.changed then self.program:dispatch(Msg.left_cell(left)) end
 end
 
 --- Move the user to a cell: the open editor if there is one, else the cursor.

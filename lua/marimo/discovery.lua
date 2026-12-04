@@ -286,7 +286,8 @@ function M.watch(on_change)
   ---@field connection? marimo.Connection
   local followed = {} ---@type table<string, marimo.Followed>
   local closed, begun, due, scanning = false, false, false, false
-  local watcher, looker
+  local watcher ---@type uv.uv_fs_event_t?
+  local looker = assert(uv.new_timer())
   local scan
 
   --- Report, once for all that changed since the last time round the loop.
@@ -357,7 +358,7 @@ function M.watch(on_change)
     local seen = {}
     for _, host in ipairs(M.hosts()) do
       seen[host.key] = true
-      local entry = followed[host.key]
+      local entry = followed[host.key] ---@type marimo.Followed?
       -- A record rewritten by another process is another host.
       if entry and (entry.host.url ~= host.url or (entry.host.process or {}).pid ~= (host.process or {}).pid) then
         drop(entry)
@@ -401,7 +402,6 @@ function M.watch(on_change)
       watcher = nil
     end
   end
-  looker = uv.new_timer()
   looker:start(M.look_ms, M.look_ms, function()
     if watcher then return end
     vim.schedule(function()

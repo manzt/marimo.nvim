@@ -25,7 +25,7 @@ local M = {}
 ---@field private queue marimo.Msg[]
 ---@field private busy boolean
 ---@field private drawing boolean
----@field private stopped boolean
+---@field stopped boolean The loop has stopped. Set only here.
 local Program = {}
 Program.__index = Program
 
