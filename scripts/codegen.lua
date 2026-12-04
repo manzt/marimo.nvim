@@ -8,8 +8,13 @@
 --               fields whose JSON nulls carry meaning.
 --
 -- To update: in a marimo checkout run
---   node packages/host-protocol/scripts/openapi.ts > protocol/openapi.json
--- then run this script and read the diff.
+--   node packages/host-protocol/scripts/openapi.ts --experimental > protocol/openapi.json
+-- then run this script and read the diff. The experimental contract is the
+-- stable one with marimo's experimental features added (`analysis`, when
+-- this was written). The notebook's stream asks for the `analysis` kind by
+-- name, and a host refuses a kind it does not know, so a host that serves
+-- only the stable contract would refuse the stream. marimo 0.26.0 and
+-- 0.26.1, the releases that speak this protocol, both know the kind.
 
 local root = vim.fs.dirname(vim.fs.dirname(vim.fs.abspath(debug.getinfo(1, "S").source:sub(2))))
 local prefix = "marimo.protocol."

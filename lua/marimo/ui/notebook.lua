@@ -6,6 +6,7 @@
 
 local api = vim.api
 local Msg = require("marimo.app.msg")
+local diagnostics = require("marimo.ui.diagnostics")
 local editor = require("marimo.ui.editor")
 local images = require("marimo.ui.images")
 local keymaps = require("marimo.ui.keymaps")
@@ -73,6 +74,7 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 ---@field pause? uv.uv_timer_t Fires when the user stops editing for a moment.
 ---@field anchors table<string, integer> The extmark on each cell's first source row.
 ---@field editors table<string, marimo.ui.Editor> Cell buffers, by cell id.
+---@field diagnosed table<integer, vim.Diagnostic[]> marimo's diagnostics as last set on each buffer, to set only what changes.
 ---@field float? marimo.ui.Float The open cell editor.
 ---@field stale table<string, true> The cells whose frame says they need a run.
 ---@field stale_since table<string, integer> When each cell that will soon say so began to need one, in milliseconds.
@@ -463,6 +465,7 @@ function Notebook:draw(frame)
   self:settle(frame)
   self:decorate(frame)
   editor.draw(self, frame)
+  diagnostics.draw(self, frame)
   api.nvim__redraw({ buf = self.buf, valid = false })
   vim.bo[self.buf].modified = frame.modified
   self:report(frame.status)
@@ -538,6 +541,7 @@ function M.create(program)
     buf = buf,
     uri = name,
     anchors = {},
+    diagnosed = {},
     editors = {},
     stale = {},
     stale_since = {},

@@ -2,7 +2,7 @@
 
 A Neovim client for the [marimo host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/README.md): find, edit, and run the notebooks a marimo host is serving.
 
-Requires Neovim 0.12 or newer. `:MarimoEdit` starts hosts with [uv](https://docs.astral.sh/uv/) unless you change `host.cmd`.
+Requires Neovim 0.12 or newer and marimo 0.26 or newer. `:MarimoEdit` starts hosts with [uv](https://docs.astral.sh/uv/) unless you change `host.cmd`.
 
 ## Install
 
@@ -20,6 +20,8 @@ Requires Neovim 0.12 or newer. `:MarimoEdit` starts hosts with [uv](https://docs
 | `:MarimoOpen` | Show the notebook in the host's own interface |
 
 A cell that is waiting for a kernel says so on its top edge. For the rest, add the notebook's status to your statusline, as you would fugitive's: `%{v:lua.require'marimo'.statusline()}` gives `[marimo ● ready]`, and nothing in a buffer that is not a notebook. `vim.b.marimo_status` is the same without the brackets.
+
+What marimo finds wrong with the notebook as a notebook, a name two cells define or cells that depend on each other, shows as diagnostics from `marimo`, in the cell and on the notebook, so `]d`, `[d` and `<C-w>d` work on them.
 
 In a notebook, `j`/`k` select a cell, `<CR>` edits it, `<C-CR>` runs it, and `:w` saves. Cells take the keys Vim gives lines: `o`/`O` add one, `dd` deletes, `yy` and `p`/`P` copy, `[e`/`]e` move, and `u` undoes, with counts and Visual selections. Inside a cell you are in an ordinary buffer, and `<Esc>` in Normal mode returns to the notebook. `:MarimoHelp` lists the rest.
 

@@ -2290,6 +2290,9 @@
             "$ref": "#/components/schemas/VariableEvent"
           },
           {
+            "$ref": "#/components/schemas/AnalysisEvent"
+          },
+          {
             "$ref": "#/components/schemas/CustomEvent"
           },
           {
@@ -2405,6 +2408,9 @@
             "$ref": "#/components/schemas/VariableEvent"
           },
           {
+            "$ref": "#/components/schemas/AnalysisEvent"
+          },
+          {
             "$ref": "#/components/schemas/CustomEvent"
           },
           {
@@ -2459,9 +2465,10 @@
           "console",
           "input",
           "variable",
+          "analysis",
           "custom"
         ],
-        "description": "The kinds a stream carries, and the values `kinds` accepts. The catalog stream carries host, project, notebook, runtime, and attachment. A notebook's stream carries notebook, document, cell, runtime, attachment, run, execution, output, console, input, variable, and custom. Custom events describe occurrences rather than object state."
+        "description": "The kinds a stream carries, and the values `kinds` accepts. The catalog stream carries host, project, notebook, runtime, and attachment. A notebook's stream carries notebook, document, cell, runtime, attachment, run, execution, output, console, input, variable, analysis, and custom. Custom events describe occurrences rather than object state."
       },
       "HostRecord": {
         "type": "object",
@@ -3560,6 +3567,231 @@
         ],
         "description": "A notebook occurrence with a producer-defined payload. It is replayed\nwhile event history is retained. Delivery is limited to live events\nand replay on the notebook stream, with `run_id` omitted from the\nstream's filters. The notebook is identified by the stream.\n"
       },
+      "AnalysisEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "analysis"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/AnalysisMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `analysis` event, carried by the notebook stream."
+      },
+      "AnalysisMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "analysis": {
+            "$ref": "#/components/schemas/Analysis"
+          }
+        },
+        "required": [
+          "analysis"
+        ],
+        "description": "The data of the `analysis` event. The analysis as it now is."
+      },
+      "Analysis": {
+        "type": "object",
+        "properties": {
+          "notebook_id": {
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The notebook this analysis belongs to."
+          },
+          "document_etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "The document revision this analysis describes. Equal to the document's `etag` while the analysis is current."
+          },
+          "cells": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CellAnalysis"
+            },
+            "description": "Every cell of that revision, by id."
+          }
+        },
+        "required": [
+          "notebook_id",
+          "document_etag",
+          "cells"
+        ],
+        "description": "What a document's cells imply, computed together over one\nrevision of the document so that cross-cell errors agree. One\nper notebook, and removed with it. It follows the document it\ndescribes, and `document_etag` says which revision that is.\n"
+      },
+      "CellAnalysis": {
+        "type": "object",
+        "properties": {
+          "defs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names this cell defines."
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names this cell reads from other cells."
+          },
+          "parents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellId"
+            },
+            "description": "Cell IDs of the direct dependencies in this revision. An empty list means no parents. Omitted when the host does not provide the graph."
+          },
+          "diagnostics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellDiagnostic"
+            },
+            "description": "Diagnostics about the code. Only an `error` affects scheduling. `multiple-definitions` lists the definers in `related`, each `range` at its definition; `cycle-dependencies` lists the cycle. Both are reported on every cell involved, differing only in `range`. Every other kind belongs to the analyzer named in `source`."
+          }
+        },
+        "required": [
+          "defs",
+          "refs",
+          "diagnostics"
+        ],
+        "description": "The definitions, references, direct dependencies, and diagnostics for one cell at this document revision."
+      },
+      "CellDiagnostic": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Analyzer that defines the kind."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Identifier scoped to the source."
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "error",
+              "warning",
+              "information",
+              "hint"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "range": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Range"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Span in this cell, or null for a whole-cell finding or unknown location."
+          },
+          "related": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Related"
+            }
+          }
+        },
+        "required": [
+          "source",
+          "kind",
+          "severity",
+          "message",
+          "range",
+          "related"
+        ]
+      },
+      "Related": {
+        "type": "object",
+        "properties": {
+          "cell_id": {
+            "$ref": "#/components/schemas/CellId"
+          },
+          "range": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Range"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where in that cell, when known."
+          },
+          "message": {
+            "type": "string",
+            "description": "What that cell contributes, such as `reads x from C`."
+          }
+        },
+        "required": [
+          "cell_id",
+          "range",
+          "message"
+        ],
+        "description": "A cell involved in an error, possibly the one carrying it."
+      },
+      "Range": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "$ref": "#/components/schemas/Position"
+          },
+          "end": {
+            "$ref": "#/components/schemas/Position",
+            "description": "Exclusive end. Equal to start when only a point is known."
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "description": "A span within code."
+      },
+      "Position": {
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based line within the code."
+          },
+          "character": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based offset in the line, in UTF-16 code units."
+          }
+        },
+        "required": [
+          "line",
+          "character"
+        ],
+        "description": "A position within code, using LSP coordinates."
+      },
       "VariableEvent": {
         "type": "object",
         "properties": {
@@ -4238,72 +4470,6 @@
           "message",
           "related"
         ]
-      },
-      "Related": {
-        "type": "object",
-        "properties": {
-          "cell_id": {
-            "$ref": "#/components/schemas/CellId"
-          },
-          "range": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Range"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Where in that cell, when known."
-          },
-          "message": {
-            "type": "string",
-            "description": "What that cell contributes, such as `reads x from C`."
-          }
-        },
-        "required": [
-          "cell_id",
-          "range",
-          "message"
-        ],
-        "description": "A cell involved in an error, possibly the one carrying it."
-      },
-      "Range": {
-        "type": "object",
-        "properties": {
-          "start": {
-            "$ref": "#/components/schemas/Position"
-          },
-          "end": {
-            "$ref": "#/components/schemas/Position",
-            "description": "Exclusive end. Equal to start when only a point is known."
-          }
-        },
-        "required": [
-          "start",
-          "end"
-        ],
-        "description": "A span within code."
-      },
-      "Position": {
-        "type": "object",
-        "properties": {
-          "line": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "Zero-based line within the code."
-          },
-          "character": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "Zero-based offset in the line, in UTF-16 code units."
-          }
-        },
-        "required": [
-          "line",
-          "character"
-        ],
-        "description": "A position within code, using LSP coordinates."
       },
       "CancelledOutcome": {
         "type": "object",

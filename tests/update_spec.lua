@@ -183,6 +183,52 @@ return {
     t.eq("○ reconnecting", seen()[1], "its connection comes before its kernel")
   end,
 
+  ["the host's analysis of the code is kept whole, replaced whole, and dropped on a reset"] = function()
+    local model = t.live()
+    local function analysis(etag, parents)
+      return { notebook_id = "n1", document_etag = etag, cells = { a = { defs = { "x" }, refs = {}, parents = {}, diagnostics = {} }, b = { defs = { "y" }, refs = { "x" }, parents = parents, diagnostics = {} } } }
+    end
+    t.eq(nil, model.analysis, "a host that publishes none leaves none")
+    update(model, Msg.received_events({ t.event("analysis", analysis("d1", { "a" })) }))
+    t.eq({ "d1", { "a" } }, { model.analysis.document_etag, model.analysis.cells.b.parents })
+    update(model, Msg.received_events({ t.event("analysis", analysis("d2", {})) }))
+    t.eq({ "d2", {} }, { model.analysis.document_etag, model.analysis.cells.b.parents })
+    update(model, Msg.received_events({ t.event("reset") }))
+    t.eq(nil, model.analysis)
+  end,
+
+  ["what the host finds wrong with a cell is placed in the cell's source, with the other cells it names"] = function()
+    local model = t.live()
+    local function at(line, from, to) return { start = { line = line, character = from }, ["end"] = { line = line, character = to } } end
+    local function analysed(found)
+      local cells = {}
+      for _, id in ipairs({ "a", "b" }) do
+        cells[id] = { defs = {}, refs = {}, parents = {}, diagnostics = found[id] or {} }
+      end
+      update(model, Msg.received_events({ t.event("analysis", { notebook_id = "n1", document_etag = "d1", cells = cells }) }))
+      local frame = view(model, { width = 60 })
+      return frame.cells.a.diagnostics, frame.cells.b.diagnostics
+    end
+    t.eq({ {}, {} }, { view(model, { width = 60 }).cells.a.diagnostics, view(model, { width = 60 }).cells.b.diagnostics }, "none without an analysis")
+    -- As marimo 0.26 sends them: a finding lists every cell it involves, itself too,
+    -- and a cycle has no place in the code and names cells by id in what it says.
+    local twice = { { cell_id = "a", message = "Defines x", range = at(0, 0, 1) }, { cell_id = "b", message = "Defines x", range = at(1, 0, 1) } }
+    local cycle = { { cell_id = "a", message = "Depends on b through p" }, { cell_id = "b", message = "Depends on a through q" } }
+    local a, b = analysed({
+      a = { { kind = "multiple-definitions", message = "Multiple cells define x", severity = "error", source = "marimo", range = at(0, 0, 1), related = twice } },
+      b = { { kind = "cycle-dependencies", message = "This cell is in a cycle", severity = "warning", source = "marimo", related = cycle } },
+    })
+    t.eq({ { lnum = 0, col = 0, end_lnum = 0, end_col = 1, severity = "error", source = "marimo", code = "multiple-definitions", message = "Multiple cells define x\ncell 2: Defines x" } }, a)
+    t.eq({ { lnum = 0, col = 0, end_lnum = 0, end_col = 0, severity = "warning", source = "marimo", code = "cycle-dependencies", message = "This cell is in a cycle\ncell 1: Depends on this cell through p\nthis cell: Depends on cell 1 through q" } }, b)
+    -- The host counts UTF-16 units; Neovim wants bytes.
+    update(model, Msg.received_events({ t.event("cell", t.cell("a", '"𝒳"; x = 1', 2)) }))
+    a = analysed({ a = { { kind = "k", message = "m", severity = "hint", source = "marimo", range = at(0, 6, 7), related = {} } } })
+    t.eq({ 8, 9 }, { a[1].col, a[1].end_col })
+    -- A place past the end of what is here, as when a draft has lost lines, is kept inside it.
+    a = analysed({ a = { { kind = "k", message = "m", severity = "hint", source = "marimo", range = at(7, 0, 40), related = {} } } })
+    t.eq({ 0, 0, 0, 13 }, { a[1].lnum, a[1].col, a[1].end_lnum, a[1].end_col })
+  end,
+
   ["a runtime that fails to start ends the wait"] = function()
     local model = t.live()
     local run = update(model, Msg.invoked_run_cell("a", false))[1]

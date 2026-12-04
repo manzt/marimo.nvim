@@ -27,7 +27,7 @@ M.operations = {
 
 --- The object kinds a stream carries, and the values `kinds` accepts.
 ---@type string[]
-M.kinds = { "host", "project", "notebook", "document", "cell", "runtime", "attachment", "run", "execution", "output", "console", "input", "variable", "custom" }
+M.kinds = { "host", "project", "notebook", "document", "cell", "runtime", "attachment", "run", "execution", "output", "console", "input", "variable", "analysis", "custom" }
 
 --- Maps whose null values mean something. Decoding keeps them as `false`.
 ---@type table<string, true>
