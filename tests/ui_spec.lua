@@ -35,6 +35,31 @@ end
 local function topline(win) return api.nvim_win_call(win, vim.fn.winsaveview).topline end
 
 return {
+  ["FileType can replace notebook and cell defaults, including cells loaded by a jump"] = function()
+    local autocmd = api.nvim_create_autocmd("FileType", {
+      pattern = { "marimo-notebook", "python" }, callback = function(event)
+        if not api.nvim_buf_get_commands(event.buf, {}).MarimoRun then return end
+        vim.keymap.set("n", "j", "gj", { buffer = event.buf })
+        vim.keymap.del("n", "k", { buffer = event.buf })
+      end,
+    })
+    local ok, err = pcall(function()
+      local nb = attach().ui
+      keys("<CR>")
+      local opened = api.nvim_get_current_buf()
+      local loaded = vim.fn.bufadd(nb.uri .. "/cell/b.py")
+      vim.fn.bufload(loaded)
+      for _, buf in ipairs({ nb.buf, opened, loaded }) do
+        api.nvim_buf_call(buf, function()
+          t.eq("gj", vim.fn.maparg("j", "n"))
+          t.eq("", vim.fn.maparg("k", "n"))
+        end)
+      end
+    end)
+    api.nvim_del_autocmd(autocmd)
+    assert(ok, err)
+  end,
+
   ["the notebook shows each cell's source between blank frame rows"] = function()
     local nb = attach().ui
     t.eq({ "", "x = 1", "", "", "", "y = x + 1", "z = y * 2", "y", "", "", "", "z", "", "", "" }, api.nvim_buf_get_lines(nb.buf, 0, -1, false))
@@ -50,6 +75,27 @@ return {
     t.eq({ "y = x + 1", "z = y * 2", "y" }, api.nvim_buf_get_lines(0, 0, -1, false))
     keys("<Esc>")
     t.eq({ nil, "b" }, { nb.float, nb.selected })
+  end,
+
+  ["MarimoHelp describes installed commands and mappings in either buffer"] = function()
+    local nb = attach().ui
+    local function help()
+      vim.cmd.MarimoHelp()
+      local lines = table.concat(api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+      keys("q")
+      return lines
+    end
+    vim.keymap.del("n", "dd", { buffer = nb.buf })
+    local overview = help()
+    assert(overview:find(":MarimoAdd", 1, true))
+    assert(overview:match("yy%s+Yank the cell"))
+    assert(not overview:match("dd%s+Delete the cell"))
+    keys("<CR>")
+    local cell = help()
+    assert(cell:find(":MarimoNotebook", 1, true))
+    assert(cell:match(":MarimoRun%s+Run this cell"))
+    assert(cell:match("j%s+Down a notebook line"))
+    assert(not cell:find(":MarimoAdd", 1, true))
   end,
 
   ["a cell re-entered from below is shown from its first line"] = function()

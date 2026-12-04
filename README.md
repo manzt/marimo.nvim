@@ -29,6 +29,8 @@ In a notebook, `j`/`k` select a cell, `<CR>` edits it, `<C-CR>` runs it, and `:w
 
 ## Configure
 
+Notebook and cell mappings are buffer-local. You can override or remove them in a `FileType` autocmd or an `after/ftplugin` file. Use `marimo-notebook` for the overview. Cell editors use `python` and have buffer names beginning with `marimo://`.
+
 `setup` is optional. These are the defaults:
 
 ```lua

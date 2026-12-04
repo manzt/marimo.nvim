@@ -227,6 +227,7 @@ local function create(nb, id, code, buf)
   api.nvim_buf_set_lines(buf, 0, -1, false, text.lines(code))
   vim.bo[buf].undolevels = undolevels
   vim.bo[buf].modified = false
+  require("marimo.ui.keymaps").cell(nb, id, buf)
   vim.bo[buf].filetype = "python"
 
   local program = nb.program
@@ -264,7 +265,6 @@ local function create(nb, id, code, buf)
   end)
   on("BufWinLeave", function() nb:left() end)
   on("BufWipeout", function() nb.editors[id] = nil end)
-  require("marimo.ui.keymaps").cell(nb, id, buf)
   require("marimo.ui.popup").install()
   require("marimo.ui.lsp").attach(nb, buf)
   return cell
