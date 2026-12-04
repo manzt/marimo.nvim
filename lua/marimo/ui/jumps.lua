@@ -54,6 +54,25 @@ local function put_cursor(win, cursor)
   pcall(api.nvim_win_set_cursor, win, { row, cursor[2] })
 end
 
+--- A picker can put a cell directly in the window that showed the notebook.
+--- Let the jump set its cursor first, then open that position over the notebook.
+---@param nb marimo.ui.Notebook
+function M.left_notebook(nb)
+  local win = api.nvim_get_current_win()
+  if api.nvim_win_get_config(win).relative ~= "" then return end
+  vim.schedule(function()
+    if nb.program.stopped or api.nvim_get_current_win() ~= win then return end
+    local buf = api.nvim_win_get_buf(win)
+    local id = uri.cell_id(nb.uri, api.nvim_buf_get_name(buf))
+    local cell = id and nb.frame and nb.frame.cells[id]
+    if not cell or not cell.editable then return end
+    local cursor = api.nvim_win_get_cursor(win)
+    api.nvim_win_set_buf(win, nb.buf)
+    local editor = require("marimo.ui.editor").open(nb, id)
+    if editor then put_cursor(editor, cursor) end
+  end)
+end
+
 --- The editor goes on to another cell.
 ---@param nb marimo.ui.Notebook
 ---@param id string

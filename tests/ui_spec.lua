@@ -506,6 +506,21 @@ return {
     t.eq({ nb.buf, "b", nb.editors.b.buf }, { api.nvim_win_get_buf(parent), nb.float and nb.float.id, api.nvim_get_current_buf() })
   end,
 
+  ["a picker jump from the overview opens the cell at the diagnostic"] = function()
+    local nb = attach().ui
+    local parent = api.nvim_get_current_win()
+    keys("j<CR>")
+    local cell = api.nvim_get_current_buf()
+    keys("<Esc>gg")
+    vim.cmd("buffer " .. cell)
+    api.nvim_win_set_cursor(parent, { 2, 4 })
+    assert(vim.wait(500, function() return nb.float ~= nil end))
+    t.eq(nb.buf, api.nvim_win_get_buf(parent))
+    t.eq({ cell, { 2, 4 } }, { api.nvim_get_current_buf(), api.nvim_win_get_cursor(0) })
+    keys("<Esc>")
+    t.eq({ parent, "b" }, { api.nvim_get_current_win(), nb:current() })
+  end,
+
   ["a buffer another window already shows leaves the editor's window all the same"] = function()
     local nb = attach().ui
     local other = api.nvim_create_buf(true, false)
