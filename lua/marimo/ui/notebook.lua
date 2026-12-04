@@ -448,16 +448,13 @@ function Notebook:left()
   end)
 end
 
---- Wait for a change the user just made to the notebook's cells to be on
---- screen. Like `:write`, a key that changes cells must not return before
---- the host has answered, or the keys typed after it would act on the
---- notebook as it was.
----@return boolean landed
-function Notebook:landed()
+--- Apply a cell edit and show the result before the next key acts on it.
+---@param msg marimo.Msg
+function Notebook:edit_cells(msg)
   local program = self.program
-  local landed = vim.wait(M.await_ms, function() return not program:restructuring() end, 5)
+  program:dispatch(msg)
+  vim.wait(M.await_ms, function() return not program:restructuring() end, 5)
   program:render()
-  return landed
 end
 
 --- Make the buffer, its marks, and the cell editor match a frame.

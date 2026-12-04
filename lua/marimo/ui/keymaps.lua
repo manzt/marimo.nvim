@@ -5,6 +5,7 @@
 
 local api = vim.api
 local Msg = require("marimo.app.msg")
+local edits = require("marimo.ui.cell_edits")
 
 local M = {}
 
@@ -33,12 +34,6 @@ local function help(buf)
   end
   require("marimo.effects").show("marimo help", table.concat(lines, "\n"), false)
 end
-
---- The cells last yanked, for as long as the register still holds their text.
----@type { text: string, cells: string[] }?
-M.yanked = nil
-
-local function fresh_id() return "c" .. vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime())):sub(1, 12) end
 
 local leader_keys = { Run = "r", Output = "o", Variables = "v", Save = "s" }
 local run_keys = { Run = "<C-CR>", RunNext = "<S-CR>" }
@@ -99,7 +94,7 @@ end
 --- Keys for the notebook buffer, where the cursor selects a cell.
 ---@param nb marimo.ui.Notebook
 function M.notebook(nb)
-  local buf, program = nb.buf, nb.program
+  local buf = nb.buf
   local editor = require("marimo.ui.editor")
   local function current()
     local span = nb:at(api.nvim_win_get_cursor(0)[1])
@@ -141,12 +136,6 @@ function M.notebook(nb)
     nb:select(spans[math.min(vim.v.count, #spans)].id, api.nvim_get_current_win())
   end, "Go below the last output, or select the counted cell")
 
-  -- Cells answer to the keys Vim gives lines: a cell acts as a closed fold.
-  local function send(msg)
-    program:dispatch(msg)
-    nb:landed()
-  end
-
   --- The ids of `count` cells from the current one down.
   local function counted(count)
     local spans, ids = nb.frame and nb.frame.spans or {}, {}
@@ -173,64 +162,31 @@ function M.notebook(nb)
     return ids
   end
 
-  --- Put cells in the register as text, and remember where one ends and the
-  --- next begins for as long as the register holds that text.
-  local function yank(ids)
-    local cells = {}
-    for _, id in ipairs(ids) do
-      cells[#cells + 1] = table.concat(nb.frame.by_id[id].lines, "\n")
-    end
-    if #cells == 0 then return end
-    vim.fn.setreg(vim.v.register, table.concat(cells, "\n") .. "\n", "l")
-    M.yanked = { text = vim.fn.getreg(vim.v.register), cells = cells }
-  end
-
-  --- Add cells holding what the register holds: the cells it was yanked
-  --- from, or one cell for any other text.
-  local function paste(above)
-    local text = vim.fn.getreg(vim.v.register)
-    if text == "" then return end
-    local sources = M.yanked and M.yanked.text == text and M.yanked.cells or { (text:gsub("\n$", "")) }
-    local cells = {}
-    for _ = 1, vim.v.count1 do
-      for _, code in ipairs(sources) do
-        cells[#cells + 1] = { id = fresh_id(), code = code }
-      end
-    end
-    send(Msg.invoked_insert(current() or "", above, cells))
-  end
-
-  --- Add an empty cell and start typing in it.
   local function open_new(above)
-    local id = fresh_id()
-    send(Msg.invoked_insert(current() or "", above, { { id = id, code = "" } }))
-    if nb.frame and nb.frame.by_id[id] then editor.open(nb, id, true) end
+    local id = edits.add(nb, current(), above)
+    if id then editor.open(nb, id, true) end
   end
-
-  local function delete(ids)
-    yank(ids)
-    if #ids > 0 then send(Msg.invoked_delete_cells(ids)) end
-  end
+  local function move(distance) nb:edit_cells(Msg.invoked_move_cell(current() or "", distance)) end
 
   map("o", function() open_new(false) end, "Add a cell below and edit it")
   map("O", function() open_new(true) end, "Add a cell above and edit it")
-  map("dd", function() delete(counted(vim.v.count1)) end, "Delete the cell")
-  map("yy", function() yank(counted(vim.v.count1)) end, "Yank the cell")
-  map("p", function() paste(false) end, "Paste cells below")
-  map("P", function() paste(true) end, "Paste cells above")
-  map("]e", function() send(Msg.invoked_move_cell(current() or "", vim.v.count1)) end, "Move the cell down")
-  map("[e", function() send(Msg.invoked_move_cell(current() or "", -vim.v.count1)) end, "Move the cell up")
-  map("u", function() send(Msg.invoked_undo()) end, "Undo the last change to the cells")
-  map("<C-r>", function() send(Msg.invoked_redo()) end, "Redo it")
-  vim.keymap.set("x", "y", function() yank(selected()) end, { buffer = buf, desc = "marimo: Yank the selected cells" })
-  vim.keymap.set("x", "d", function() delete(selected()) end, { buffer = buf, desc = "marimo: Delete the selected cells" })
+  map("dd", function() edits.delete(nb, counted(vim.v.count1), vim.v.register) end, "Delete the cell")
+  map("yy", function() edits.yank(nb, counted(vim.v.count1), vim.v.register) end, "Yank the cell")
+  map("p", function() edits.put(nb, current(), false, vim.v.register, vim.v.count1) end, "Paste cells below")
+  map("P", function() edits.put(nb, current(), true, vim.v.register, vim.v.count1) end, "Paste cells above")
+  map("]e", function() move(vim.v.count1) end, "Move the cell down")
+  map("[e", function() move(-vim.v.count1) end, "Move the cell up")
+  map("u", function() nb:edit_cells(Msg.invoked_undo()) end, "Undo the last change to the cells")
+  map("<C-r>", function() nb:edit_cells(Msg.invoked_redo()) end, "Redo it")
+  vim.keymap.set("x", "y", function() edits.yank(nb, selected(), vim.v.register) end, { buffer = buf, desc = "marimo: Yank the selected cells" })
+  vim.keymap.set("x", "d", function() edits.delete(nb, selected(), vim.v.register) end, { buffer = buf, desc = "marimo: Delete the selected cells" })
 
   local commands = {
-    Add = { "a", "Add a cell below", function() send(Msg.invoked_insert(current() or "", false, { { id = fresh_id(), code = "" } })) end },
-    Duplicate = { "d", "Duplicate the cell", function() send(Msg.invoked_duplicate_cell(current() or "", fresh_id())) end },
-    Up = { "k", "Move the cell up", function() send(Msg.invoked_move_cell(current() or "", -1)) end },
-    Down = { "j", "Move the cell down", function() send(Msg.invoked_move_cell(current() or "", 1)) end },
-    Delete = { "x", "Delete the cell", function() delete(counted(1)) end },
+    Add = { "a", "Add a cell below", function() edits.add(nb, current(), false) end },
+    Duplicate = { "d", "Duplicate the cell", function() edits.duplicate(nb, current()) end },
+    Up = { "k", "Move the cell up", function() move(-1) end },
+    Down = { "j", "Move the cell down", function() move(1) end },
+    Delete = { "x", "Delete the cell", function() edits.delete(nb, counted(1), vim.v.register) end },
   }
   for name, entry in pairs(commands) do
     api.nvim_buf_create_user_command(buf, "Marimo" .. name, entry[3], { desc = entry[2] })
