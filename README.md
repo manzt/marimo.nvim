@@ -47,3 +47,15 @@ require("marimo").setup({
   --   } }
 })
 ```
+
+## Design
+
+Elm-style, one loop per attached notebook: `update(model, msg)` returns commands, `view(model)` returns a frame, and `ui/` patches Neovim to match it.
+
+- `app/` is pure. `update` never calls `vim.api` or `vim.uv`, and a test checks that.
+- `ui/` and `effects.lua` never write the model; they send messages back.
+- Lua only: the plugin runs no Python of its own.
+- Protocol types are generated from marimo's OpenAPI document (`nvim -l scripts/codegen.lua`).
+- Only what the host sends is rendered. What it can't send is tracked in #7.
+
+Work left is in the [issues](https://github.com/manzt/marimo.nvim/issues).
