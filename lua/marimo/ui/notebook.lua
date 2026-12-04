@@ -316,7 +316,7 @@ api.nvim_set_decoration_provider(edges, {
     local self = by_buf[buf]
     local frame = self and self.frame
     if not frame then return false end
-    images.schedule(self) -- a redraw is the one time an image's place can change
+    images.schedule(self)
     local info = vim.fn.getwininfo(win)[1]
     local width = info.width - info.textoff
     if width < 4 then return false end

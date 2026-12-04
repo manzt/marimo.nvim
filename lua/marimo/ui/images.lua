@@ -7,8 +7,7 @@
 -- the image is cropped to the rows that remain.
 --
 -- An image is sent to the terminal once and placed again only when the part
--- of it on screen changes. The notebook calls `schedule` whenever its window
--- is redrawn, which is the one moment an image's place can have changed.
+-- of it on screen changes. Redraws and window events keep placements in sync.
 
 local api = vim.api
 
@@ -133,6 +132,32 @@ end
 ---@type table<marimo.ui.Notebook, table<string, marimo.ui.Image>>
 local shown = setmetatable({}, { __mode = "k" })
 
+--- Neovim returns a float's border as "none" or eight clockwise edge and
+--- corner characters. An edge can be empty or carry its own highlight.
+local function border_size(border, index)
+  if type(border) ~= "table" then return 0 end
+  local edge = border[index]
+  if type(edge) == "table" then edge = edge[1] end
+  return edge == "" and 0 or 1
+end
+
+--- Kitty picks the scaled width, so use the reserved output area for the
+--- horizontal overlap and the visible image rows for the vertical overlap.
+---@param nb marimo.ui.Notebook
+local function covered(nb, top, bottom, left, right)
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    local config = api.nvim_win_get_config(win)
+    if config.relative ~= "" and not config.hide and not (nb.float and win == nb.float.win) then
+      local info = vim.fn.getwininfo(win)[1]
+      local height = info.height + info.winbar + border_size(config.border, 2) + border_size(config.border, 6)
+      local width = info.width + border_size(config.border, 4) + border_size(config.border, 8)
+      local same_rows = info.winrow < bottom and top < info.winrow + height
+      if same_rows and info.wincol < right and left < info.wincol + width then return true end
+    end
+  end
+  return false
+end
+
 --- The part of a cell's image rows that is on screen, if any.
 ---@param nb marimo.ui.Notebook
 ---@param win integer
@@ -140,9 +165,6 @@ local shown = setmetatable({}, { __mode = "k" })
 ---@param cell marimo.CellView
 ---@return marimo.ui.Placement?
 local function visible(nb, win, span, cell)
-  -- A float over the notebook, other than the cell editor, would be drawn over.
-  local current = api.nvim_get_current_win()
-  if api.nvim_win_get_config(current).relative ~= "" and not (nb.float and current == nb.float.win) then return end
   local info = vim.fn.getwininfo(win)[1]
   local view, folded = api.nvim_win_call(win, function() return vim.fn.winsaveview(), vim.fn.foldclosed(span.bottom) ~= -1 end)
   if folded then return end
@@ -161,7 +183,9 @@ local function visible(nb, win, span, cell)
   end
   local rows = math.min(total - skip, info.winrow + info.height - top)
   if rows <= 0 then return end
-  return { row = top, col = info.wincol + info.textoff + 2, rows = rows, skip = skip }
+  local col = info.wincol + info.textoff + 2
+  if covered(nb, top, top + rows, col, info.wincol + info.width) then return end
+  return { row = top, col = col, rows = rows, skip = skip }
 end
 
 --- Take every image of a notebook off the screen.
@@ -240,9 +264,9 @@ end
 
 local group = api.nvim_create_augroup("marimo-images", { clear = true })
 
--- Images belong to no window, so they do not follow one. Switching tab or
--- focusing a float changes what should show without redrawing the notebook.
-api.nvim_create_autocmd({ "WinEnter", "WinClosed", "TabEnter" }, {
+-- Opening a hover can cover a picture without changing focus or redrawing
+-- the notebook underneath it.
+api.nvim_create_autocmd({ "WinNew", "WinEnter", "WinClosed", "TabEnter" }, {
   group = group,
   callback = function()
     for nb in pairs(notebooks) do
