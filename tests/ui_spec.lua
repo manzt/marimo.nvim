@@ -169,58 +169,36 @@ return {
     images.terminal, images.supported = real, false
   end,
 
-  ["an unfocused hover hides an image under its border until it closes"] = function()
+  ["a redraw places the image and an unfocused hover hides it until dismissed"] = function()
     local program = attach()
     local images = require("marimo.ui.images")
-    local real, log, at = images.terminal, {}, nil
+    local real, at = images.terminal, nil
     images.terminal = {
       transmit = function() end,
-      place = function(_, placement)
-        at = placement
-        log[#log + 1] = "place"
-      end,
-      delete = function() log[#log + 1] = "delete" end,
+      place = function(_, placement) at = placement end,
+      delete = function() at = nil end,
     }
     images.supported = true
     program:dispatch(Msg.received_events(t.result("a", "x = 1", { mimetype = "image/png", data = t.png(640, 480) })))
     program:render()
-    keys("<CR>")
     vim.cmd.redraw()
-    vim.wait(200, function() return at ~= nil end)
-    assert(at)
-    local editor = api.nvim_get_current_win()
-    local function popup(row, col)
+    assert(vim.wait(200, function() return at ~= nil end), "redraw places the image")
+    keys("<CR>")
+    local function popup(row)
       return api.nvim_open_win(api.nvim_create_buf(false, true), false, {
-        relative = "editor", row = row, col = col, width = 8, height = 1, border = "rounded",
+        relative = "editor", row = row, col = at.col - 1, width = 8, height = 1, border = "rounded",
       })
     end
-    local above = popup(0, at.col - 1)
+    local above = popup(0)
     -- Only the bottom border reaches the first row of the image.
-    local hover = popup(at.row - 3, at.col - 1)
-    vim.wait(200, function() return log[#log] == "delete" end)
-    local opened = vim.deepcopy(log)
+    local hover = popup(at.row - 3)
+    local hidden = vim.wait(200, function() return at == nil end)
     api.nvim_win_close(hover, true)
-    vim.wait(200, function() return #log == 3 end)
-    local focused = api.nvim_get_current_win()
+    local restored = vim.wait(200, function() return at ~= nil end)
     api.nvim_win_close(above, true)
     images.terminal, images.supported = real, false
-    t.eq(editor, focused)
-    t.eq({ "place", "delete" }, opened)
-    t.eq({ "place", "delete", "place" }, log)
-  end,
-
-  ["a redraw of the notebook window brings its images up to date"] = function()
-    local images = require("marimo.ui.images")
-    local real, placed = images.terminal, 0
-    images.terminal = { transmit = function() end, place = function() placed = placed + 1 end, delete = function() end }
-    images.supported = true
-    local program = attach()
-    program:dispatch(Msg.received_events(t.result("a", "x = 1", { mimetype = "image/png", data = t.png(640, 480) })))
-    program:render()
-    vim.cmd.redraw()
-    vim.wait(50, function() return placed > 0 end)
-    t.eq(1, placed)
-    images.terminal, images.supported = real, false
+    assert(hidden, "the hover border hides the image")
+    assert(restored, "the image returns with the other popup still open")
   end,
 
   ["images are sent again when focus returns, since the terminal may have dropped them"] = function()

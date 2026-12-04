@@ -141,23 +141,6 @@ local function border_size(border, index)
   return edge == "" and 0 or 1
 end
 
---- Kitty picks the scaled width, so use the reserved output area for the
---- horizontal overlap and the visible image rows for the vertical overlap.
----@param nb marimo.ui.Notebook
-local function covered(nb, top, bottom, left, right)
-  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
-    local config = api.nvim_win_get_config(win)
-    if config.relative ~= "" and not config.hide and not (nb.float and win == nb.float.win) then
-      local info = vim.fn.getwininfo(win)[1]
-      local height = info.height + info.winbar + border_size(config.border, 2) + border_size(config.border, 6)
-      local width = info.width + border_size(config.border, 4) + border_size(config.border, 8)
-      local same_rows = info.winrow < bottom and top < info.winrow + height
-      if same_rows and info.wincol < right and left < info.wincol + width then return true end
-    end
-  end
-  return false
-end
-
 --- The part of a cell's image rows that is on screen, if any.
 ---@param nb marimo.ui.Notebook
 ---@param win integer
@@ -184,7 +167,17 @@ local function visible(nb, win, span, cell)
   local rows = math.min(total - skip, info.winrow + info.height - top)
   if rows <= 0 then return end
   local col = info.wincol + info.textoff + 2
-  if covered(nb, top, top + rows, col, info.wincol + info.width) then return end
+  -- Kitty picks the image width, so check the reserved output columns.
+  for _, float in ipairs(api.nvim_tabpage_list_wins(0)) do
+    local config = api.nvim_win_get_config(float)
+    if config.relative ~= "" and not config.hide and not (nb.float and float == nb.float.win) then
+      local popup = vim.fn.getwininfo(float)[1]
+      local height = popup.height + popup.winbar + border_size(config.border, 2) + border_size(config.border, 6)
+      local width = popup.width + border_size(config.border, 4) + border_size(config.border, 8)
+      local same_rows = popup.winrow < top + rows and top < popup.winrow + height
+      if same_rows and popup.wincol < info.wincol + info.width and col < popup.wincol + width then return end
+    end
+  end
   return { row = top, col = col, rows = rows, skip = skip }
 end
 

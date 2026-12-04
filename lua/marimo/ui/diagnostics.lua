@@ -31,28 +31,6 @@ local severities = {
   hint = vim.diagnostic.severity.HINT,
 }
 
----@param into vim.Diagnostic[]
----@param found marimo.Diagnostic[]
----@param down integer Rows to move each one by.
----@param buf integer
----@param ns integer
-local function place(into, found, down, buf, ns)
-  for _, item in ipairs(found) do
-    into[#into + 1] = {
-      bufnr = buf,
-      namespace = ns,
-      lnum = item.lnum + down,
-      col = item.col,
-      end_lnum = item.end_lnum + down,
-      end_col = item.end_col,
-      severity = severities[item.severity] or vim.diagnostic.severity.ERROR,
-      message = item.message,
-      source = item.source,
-      code = item.code,
-    }
-  end
-end
-
 --- Make the notebook's buffer and its cells' buffers show a frame's diagnostics.
 ---@param nb marimo.ui.Notebook
 ---@param frame marimo.Frame
@@ -60,8 +38,27 @@ function M.draw(nb, frame)
   local visible = {}
   for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do visible[api.nvim_win_get_buf(win)] = true end
   ---@type table<integer, table<integer, vim.Diagnostic[]>> By namespace, then buffer.
-  local want = { [M.ns] = { [nb.buf] = {} } }
-  local copies = {} ---@type vim.Diagnostic[]
+  local want = { [preview] = { [nb.buf] = {} } }
+  ---@param found marimo.Diagnostic[]
+  local function place(ns, buf, found, down)
+    want[ns] = want[ns] or {}
+    local list = want[ns][buf] or {}
+    want[ns][buf] = list
+    for _, item in ipairs(found) do
+      list[#list + 1] = {
+        bufnr = buf,
+        namespace = ns,
+        lnum = item.lnum + down,
+        col = item.col,
+        end_lnum = item.end_lnum + down,
+        end_col = item.end_col,
+        severity = severities[item.severity] or vim.diagnostic.severity.ERROR,
+        message = item.message,
+        source = item.source,
+        code = item.code,
+      }
+    end
+  end
   for _, span in ipairs(frame.spans) do
     local view, down = frame.cells[span.id], span.first - 1
     local cell = nb.editors[span.id]
@@ -69,32 +66,24 @@ function M.draw(nb, frame)
     if cell and nb.served and api.nvim_buf_is_valid(cell.buf) then
       nb.served.book:show_diagnostics(cell.buf, shown == true)
     end
-    if shown then
-      want[M.ns][cell.buf] = {}
-      place(want[M.ns][cell.buf], view.diagnostics, 0, cell.buf, M.ns)
-      place(copies, view.diagnostics, down, nb.buf, preview)
-    else
-      place(want[M.ns][nb.buf], view.diagnostics, down, nb.buf, M.ns)
-    end
+    if shown then place(M.ns, cell.buf, view.diagnostics, 0) end
+    place(shown and preview or M.ns, nb.buf, view.diagnostics, down)
     for server, found in pairs(view.served) do
-      if shown then
-        -- The native LSP namespace owns the cell copy, including code-action data.
-        place(copies, found, down, nb.buf, preview)
-      else
-        local ns = M.server_ns(server)
-        want[ns] = want[ns] or { [nb.buf] = {} }
-        place(want[ns][nb.buf], found, down, nb.buf, ns)
-      end
+      -- Neovim's LSP client already publishes on the visible cell buffer.
+      place(shown and preview or M.server_ns(server), nb.buf, found, down)
     end
   end
   -- Setting diagnostics redraws them, so only what changed is set.
   for ns, buffers in pairs(want) do
     local shown = nb.diagnosed[ns] or {}
-    nb.diagnosed[ns] = shown
     for buf, list in pairs(buffers) do
       if api.nvim_buf_is_valid(buf) and not vim.deep_equal(shown[buf], list) then
-        vim.diagnostic.set(ns, buf, list)
-        shown[buf] = list
+        if ns == preview then
+          -- A deferred display would read the empty saved list on InsertLeave.
+          vim.diagnostic.show(ns, buf, list, { update_in_insert = true })
+        else
+          vim.diagnostic.set(ns, buf, list)
+        end
       end
     end
   end
@@ -103,18 +92,10 @@ function M.draw(nb, frame)
   -- removed on the host does.
   for ns, shown in pairs(nb.diagnosed) do
     for buf in pairs(shown) do
-      if not (want[ns] and want[ns][buf]) then
-        if api.nvim_buf_is_valid(buf) then vim.diagnostic.reset(ns, buf) end
-        shown[buf] = nil
-      end
+      if not (want[ns] and want[ns][buf]) and api.nvim_buf_is_valid(buf) then vim.diagnostic.reset(ns, buf) end
     end
   end
-  if not vim.deep_equal(nb.diagnostic_copies, copies) then
-    -- An explicit list is display-only. Deferring it until InsertLeave would
-    -- make Neovim read the (empty) saved list for this namespace instead.
-    vim.diagnostic.show(preview, nb.buf, copies, { update_in_insert = true })
-    nb.diagnostic_copies = copies
-  end
+  nb.diagnosed = want
 end
 
 return M
