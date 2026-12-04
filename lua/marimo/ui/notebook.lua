@@ -560,11 +560,11 @@ function M.create(program)
   vim.bo[buf].buftype = "acwrite"
   vim.bo[buf].bufhidden = "hide"
   api.nvim_buf_set_name(buf, self.uri .. "/notebook")
+  keymaps.notebook(self) -- FileType handlers can now replace or remove defaults.
   vim.bo[buf].filetype = "marimo-notebook"
   vim.bo[buf].syntax = "python"
   api.nvim_set_current_buf(buf)
   self:fold(api.nvim_get_current_win())
-  keymaps.notebook(self)
   -- Until the terminal says it draws images, cells only note that one is there.
   images.detect(function() program:schedule_render() end)
 
