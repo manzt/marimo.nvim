@@ -103,11 +103,13 @@ function Notebook:at(row)
   if last and row == last.last + 1 then return last, #spans end
 end
 
---- A window showing the notebook: the current one if it does, else any.
+--- Prefer the focused notebook window or the parent of its focused cell editor.
+--- Otherwise return any window showing the notebook.
 ---@return integer?
 function Notebook:window()
-  local current = api.nvim_get_current_win()
-  if api.nvim_win_get_buf(current) == self.buf then return current end
+  local win = api.nvim_get_current_win()
+  if self.float and win == self.float.win then win = self.float.parent end
+  if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == self.buf then return win end
   return vim.fn.win_findbuf(self.buf)[1]
 end
 
