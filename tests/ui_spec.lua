@@ -482,9 +482,22 @@ return {
     t.eq({ "b", "c", "a" }, vim.list_slice(host.order, 1, 3))
     vim.cmd.MarimoUp()
     t.eq({ "b", "a", "c" }, vim.list_slice(host.order, 1, 3))
-    vim.fn.setreg('"', "import os")
+    vim.fn.setreg('"', "import os\nos.getcwd()")
     keys("p")
-    t.eq({ "import os" }, nb.frame.by_id[host.order[3]].lines, "is pasted as one cell")
+    t.eq({ "import os", "os.getcwd()" }, nb.frame.by_id[host.order[3]].lines, "plain text is pasted as one cell")
+  end,
+
+  ["named registers keep their own cell boundaries"] = function()
+    local program = attach()
+    local host = t.host(program, client, { "a", "b", "c" })
+    local function sources()
+      return vim.tbl_map(function(id) return program.model.records.cell[id].code end, host.order)
+    end
+    local a, b, c = unpack(sources())
+    keys('"a2yyjj"byy"ap')
+    t.eq({ a, b, c, a, b }, sources())
+    keys('ugg"Ayyjj"ap')
+    t.eq({ a, b, c, a, b, a }, sources(), "uppercase appends to the named register")
   end,
 
   ["linewise selections cover whole cells even when crossing the anchor"] = function()
