@@ -71,7 +71,12 @@ end
 local function loopback(url)
   return type(url) == "string"
     and not url:find("[%s\\?#@]")
-    and (url:match("^http://127%.0%.0%.1:%d+/") or url:match("^http://%[::1%]:%d+/")) ~= nil
+    and (
+      url:match("^http://127%.0%.0%.1:%d+/")
+      or url:match("^http://127%.0%.0%.1:%d+$")
+      or url:match("^http://%[::1%]:%d+/")
+      or url:match("^http://%[::1%]:%d+$")
+    ) ~= nil
 end
 
 ---@param path string
