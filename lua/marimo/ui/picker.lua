@@ -430,6 +430,7 @@ end
 ---@param body? table
 local function kernel(menu, row, op, body)
   local book = row.book
+  if not book then return end
   if not vim.tbl_contains(book.operations or {}, op) then return effects.notify("Host has not granted " .. op) end
   client.request(row.host, { op = op, params = { notebook_id = book.id }, body = body, timeout_ms = 120000 }, function(result)
     if not result.ok then

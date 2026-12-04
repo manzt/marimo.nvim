@@ -26,6 +26,7 @@ M.pause_ms = 650
 ---@field win integer
 ---@field parent integer The notebook window it floats over.
 ---@field geometry table The window config last applied.
+---@field watch? integer The autocommand that notices the window close.
 ---@field lines? integer
 ---@field parent_height? integer
 ---@field first? integer
@@ -295,12 +296,13 @@ local function show(nb, frame, id)
     float.id, float.geometry = id, config
   else
     win = api.nvim_open_win(cell.buf, true, vim.tbl_extend("force", config, { style = "minimal", border = "none" }))
-    nb.float = { id = id, win = win, parent = parent, geometry = config }
-    nb.float.watch = api.nvim_create_autocmd("WinClosed", {
+    local float = { id = id, win = win, parent = parent, geometry = config } ---@type marimo.ui.Float
+    float.watch = api.nvim_create_autocmd("WinClosed", {
       pattern = tostring(win),
       once = true,
       callback = function() gone(nb, win) end,
     })
+    nb.float = float
   end
   vim.wo[win].winhighlight = "NormalFloat:Normal"
   vim.wo[win].scrolloff = 0
