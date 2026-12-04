@@ -1,68 +1,4 @@
--- Notebook documents for the language servers the user already runs.
---
--- LSP has a notebook model: a notebook is a list of cell documents, and a
--- server reads them in the order the client gives. Neovim's client does not
--- speak it. It sends `textDocument/didOpen` for each buffer, one file at a
--- time. This module sits on the connection between Neovim's client and the
--- server and speaks it for Neovim.
---
--- It knows nothing of marimo or of any one server. The caller gives it a
--- notebook as data,
---
---   { uri, type, cells = { { uri, language, text }, ... } }
---
--- with the cells in the order the server should read them, and gets a book:
---
---   local book = M.open(notebook, opts)
---   book:update(notebook)   -- whenever it changes
---   book:attach(buf)        -- a buffer named as one of its cells is
---   book:close()
---
--- What to send a server is worked out in `wire.lua`, as data. This file
--- holds the servers and does the sending.
---
--- THE SERVERS. For each config the user has enabled for the notebook's
--- filetype there is a second client, under the config's name with
--- `M.suffix` added, with the user's command and settings. Notebooks under
--- one root with the same settings share it. Its connection is a proxy:
---
---   * `initialize` says the client speaks notebooks, and the answer says
---     whether the server takes them (`notebookDocumentSync`). A server that
---     does not take a notebook is not given it: a cell sent as a file of
---     its own would be reported full of names it never defined. One left
---     with no notebook is stopped.
---   * `initialize` also says the client cannot pull diagnostics, whatever
---     Neovim can do. See DIAGNOSTICS.
---
--- A CELL'S TEXT has one source at a time. With no buffer it is the text
--- the caller gives. Once Neovim opens a buffer for the cell, the buffer
--- speaks for it: Neovim's `textDocument/didOpen` and `didChange` for the
--- buffer become changes to the notebook, and the caller's text for that
--- cell is not read until the buffer closes. Neovim sends a buffer's pending
--- change before any request about it, so a server never answers a hover or
--- a completion from text older than what the user sees. The version sent
--- with a buffer's text is Neovim's, which Neovim checks a server's edit
--- against.
---
--- DIAGNOSTICS come one way: the server pushes them. A server told the
--- client cannot pull pushes for every cell of a notebook, after every
--- change, to any cell (ty, ruff and pyrefly were each tried). What it last
--- said of each cell is kept, and
---
---   * goes to the caller (`opts.on_diagnostics`), which has somewhere to
---     show a cell that has no buffer;
---   * goes on to Neovim when the cell has a buffer, and is handed to Neovim
---     when a cell gains one. For a cell with none it stops here: Neovim
---     would make a buffer for any name it is sent.
---
--- PER SERVER the caller may say (`opts.server`, by the config's name):
---
---   * settings to add to the user's own, such as which Python to read.
---     Servers differ in whether they take a change of settings while
---     running, so each set of settings has a server of its own; a notebook
---     moves to another by being closed and opened.
---   * the address to give the server for the notebook, when not the
---     notebook's own URI.
+-- Adapt Neovim's per-buffer LSP client to notebook document sync.
 
 local wire = require("marimo.lib.notebook_lsp.wire")
 
@@ -180,6 +116,8 @@ local function flush(session, entry)
   local want = {}
   for _, cell in ipairs(notebook.cells) do
     if takes(cell) then
+      -- Neovim flushes pending buffer edits before hover and completion requests.
+      -- Keep its text and version together so it can apply edits from the server.
       local buffer = (session.cells[cell.uri] or {}).buffer
       want[#want + 1] = { uri = cell.uri, language = cell.language, text = buffer and buffer.text or cell.text, version = buffer and buffer.version }
     end
@@ -280,6 +218,7 @@ local function proxy(session, inner)
       local cell = method == "textDocument/publishDiagnostics" and type(params) == "table" and session.cells[params.uri]
       if cell then
         say(session, params.uri, cell, params.diagnostics or {})
+        -- Forwarding diagnostics for an unopened cell would create a buffer for it.
         if not cell.buffer then return end
       end
       return dispatchers.notification(method, params)

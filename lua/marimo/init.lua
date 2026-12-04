@@ -1,10 +1,3 @@
--- marimo.nvim: a Neovim client for the marimo host protocol.
---
---   require("marimo").setup({ ... })   optional; see config.lua
---   :Marimo        pick a notebook from the hosts running on this machine, or stop a host
---   :MarimoEdit    attach to the current notebook file, starting a host if needed
---   :MarimoOpen    show the current notebook in the host's own interface
-
 local Msg = require("marimo.app.msg")
 local config = require("marimo.config")
 local effects = require("marimo.effects")
@@ -58,9 +51,8 @@ function M.pick() require("marimo.ui.picker").open() end
 --- serves it.
 function M.edit() require("marimo.launch").current(true, M.attach) end
 
---- For a statusline, as fugitive's `FugitiveStatusline()` is: what the
---- notebook in the current buffer is doing, or nothing in any other buffer.
---- `vim.b.marimo_status` is the same without the brackets.
+--- Return the current notebook's status for display in a statusline.
+--- Other buffers return an empty string. `vim.b.marimo_status` holds the unformatted status.
 ---@return string
 function M.statusline()
   local status = vim.b.marimo_status

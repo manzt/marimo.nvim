@@ -1,9 +1,4 @@
--- The :Marimo menu: every notebook on this machine's hosts, in a window of
--- its own, laid out the way mason.nvim lays out its packages. The window has
--- one size whatever it shows. There are two lists, each under a heading with
--- a count: the notebooks with a kernel, then the rest. Enter shows what is
--- known about a notebook in place. A letter acts on the row under the cursor,
--- `<C-f>` narrows both lists to one host, and `?` lists the keys.
+-- Pick a notebook from the marimo hosts running on this machine.
 
 local api = vim.api
 local client = require("marimo.protocol.client")

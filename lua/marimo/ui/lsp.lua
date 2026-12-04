@@ -1,21 +1,4 @@
--- The user's language servers, in cells.
---
--- The view says what the notebook is as a document for a language server
--- (`Frame.document`): its cells, their text, and the order a server should
--- read them in. It also says which Python the kernel runs in, when a server
--- on this machine can read it (`Frame.python`). This keeps the notebook
--- open on the servers to match: it hands the layer that speaks LSP's
--- notebook model the document each time it changes, and each cell's buffer.
---
--- A server should read the packages the notebook's code imports, so each is
--- told the kernel's Python in its own setting (`language_servers` in the
--- config). ty reads the setting only when it starts, so when the Python
--- changes (a kernel starts, or another takes its place) the notebook is
--- closed and opened again, on servers started for that one.
---
--- What a server says of a cell goes to the loop as a message. The view
--- places it and `ui/diagnostics.lua` draws it on the notebook; in a cell's
--- own buffer Neovim's client shows it.
+-- Keep the language servers in sync with the notebook view and the kernel's Python.
 
 local Msg = require("marimo.app.msg")
 local config = require("marimo.config")
@@ -38,6 +21,7 @@ function M.draw(nb, frame)
   local servers = config.options.language_servers
   if not servers then return end
   local document, python = frame.document, frame.python
+  -- Some servers, including ty, read the interpreter setting only at startup.
   if nb.served and not vim.deep_equal(nb.served.python, python) then M.close(nb) end
   local served = nb.served
   if served then
