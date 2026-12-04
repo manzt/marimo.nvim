@@ -3,8 +3,13 @@
 local Msg = require("marimo.app.msg")
 local M = {}
 
----@type { text: string, cells: string[] }?
-local yanked
+---@type table<string, { text: string, cells: string[] }>
+local yanks = {}
+
+local function register_name(register)
+  if register == '"' then return vim.fn.getreginfo('"').points_to or "0" end
+  return register:lower()
+end
 
 local function fresh_id() return "c" .. vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime())):sub(1, 12) end
 
@@ -32,8 +37,16 @@ function M.yank(nb, ids, register)
   for _, id in ipairs(ids) do
     cells[#cells + 1] = table.concat(nb.frame.by_id[id].lines, "\n")
   end
-  vim.fn.setreg(register, table.concat(cells, "\n") .. "\n", "l")
-  yanked = { text = vim.fn.getreg(register), cells = cells }
+  local text = table.concat(cells, "\n") .. "\n"
+  vim.fn.setreg(register, text, "l")
+  local name = register_name(register)
+  local stored, previous = vim.fn.getreg(register), yanks[name]
+  -- An uppercase register appends. Keep earlier boundaries if its text still matches.
+  if previous and register:match("^[A-Z]$") and stored == previous.text .. text then
+    cells = vim.list_extend(previous.cells, cells)
+    text = stored
+  end
+  yanks[name] = stored == text and { text = text, cells = cells } or nil
 end
 
 ---@param nb marimo.ui.Notebook
@@ -53,6 +66,7 @@ end
 function M.put(nb, anchor, above, register, count)
   local text = vim.fn.getreg(register)
   if text == "" then return end
+  local yanked = yanks[register_name(register)]
   local sources = yanked and yanked.text == text and yanked.cells or { (text:gsub("\n$", "")) }
   local cells = {}
   for _ = 1, count do
