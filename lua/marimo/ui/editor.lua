@@ -263,7 +263,12 @@ local function create(nb, id, code, buf)
       cell.cursor = api.nvim_win_get_cursor(nb.float.win)
     end
   end)
-  on("BufWinLeave", function() nb:left() end)
+  -- Once the windows settle, draw diagnostics in the buffer that now owns them.
+  on("BufWinEnter", function() program:schedule_render() end)
+  on("BufWinLeave", function()
+    program:schedule_render()
+    nb:left()
+  end)
   on("BufWipeout", function() nb.editors[id] = nil end)
   require("marimo.ui.popup").install()
   require("marimo.ui.lsp").attach(nb, buf)

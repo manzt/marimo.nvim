@@ -1,26 +1,18 @@
--- What is wrong with the cells, shown through vim.diagnostic.
+-- Publish marimo and language server diagnostics through vim.diagnostic.
 --
--- Two kinds of finding reach the Frame, each placed in its cell's own
--- lines by the view:
---
---   * marimo's own. The host says what is wrong with the notebook as a
---     notebook: a name two cells define, cells that depend on each other.
---     No language server knows these.
---   * a language server's, by server.
---
--- On the notebook's buffer, where a cell is text and not a buffer, both
--- are shown, moved down to where the cell's source is. Each source has a
--- namespace of its own there. In a cell's buffer only marimo's are set
--- here: Neovim's client shows a server's there itself, under the server's
--- own namespace, where a code action looks for them.
+-- Each diagnostic has one location in a workspace picker. When a window in
+-- the current tab shows the cell buffer, that buffer owns the diagnostic.
+-- The notebook still draws a preview at the corresponding source line. For
+-- all other cells, the notebook buffer owns the diagnostic.
 
 local api = vim.api
 
 local M = {}
 
 M.ns = api.nvim_create_namespace("marimo")
+local preview_ns = api.nvim_create_namespace("marimo.cell-preview")
 
---- The namespace a language server's findings are shown under, on the notebook.
+--- Return the notebook diagnostic namespace for a language server.
 ---@param server string
 ---@return integer
 function M.server_ns(server) return api.nvim_create_namespace("marimo.lsp." .. server) end
@@ -32,66 +24,71 @@ local severities = {
   hint = vim.diagnostic.severity.HINT,
 }
 
----@param into vim.Diagnostic.Set[]
----@param found marimo.Diagnostic[]
----@param down integer Rows to move each one by.
-local function place(into, found, down)
-  for _, item in ipairs(found) do
-    into[#into + 1] = {
-      lnum = item.lnum + down,
-      col = item.col,
-      end_lnum = item.end_lnum + down,
-      end_col = item.end_col,
-      severity = severities[item.severity] or vim.diagnostic.severity.ERROR,
-      message = item.message,
-      source = item.source,
-      code = item.code,
-    }
-  end
-end
-
---- Make the notebook's buffer and its cells' buffers show a frame's diagnostics.
+--- Update notebook and cell buffer diagnostics for the current tab.
 ---@param nb marimo.ui.Notebook
 ---@param frame marimo.Frame
 function M.draw(nb, frame)
-  ---@type table<integer, table<integer, vim.Diagnostic.Set[]>> By namespace, then buffer.
-  local want = { [M.ns] = { [nb.buf] = {} } }
+  local visible_buffers = {}
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do visible_buffers[api.nvim_win_get_buf(win)] = true end
+  ---@type table<integer, table<integer, vim.Diagnostic[]>> By namespace, then buffer.
+  local current = { [preview_ns] = { [nb.buf] = {} } }
+  ---@param ns integer
+  ---@param buf integer
+  ---@param diagnostics marimo.Diagnostic[]
+  ---@param row_offset integer Number of buffer lines before the cell's source.
+  local function add(ns, buf, diagnostics, row_offset)
+    current[ns] = current[ns] or {}
+    local list = current[ns][buf] or {}
+    current[ns][buf] = list
+    for _, item in ipairs(diagnostics) do
+      list[#list + 1] = {
+        bufnr = buf,
+        namespace = ns,
+        lnum = item.lnum + row_offset,
+        col = item.col,
+        end_lnum = item.end_lnum + row_offset,
+        end_col = item.end_col,
+        severity = severities[item.severity] or vim.diagnostic.severity.ERROR,
+        message = item.message,
+        source = item.source,
+        code = item.code,
+      }
+    end
+  end
   for _, span in ipairs(frame.spans) do
-    local view = frame.cells[span.id]
-    place(want[M.ns][nb.buf], view.diagnostics, span.first - 1)
+    local view, row_offset = frame.cells[span.id], span.first - 1
     local cell = nb.editors[span.id]
-    if cell and api.nvim_buf_is_valid(cell.buf) then
-      want[M.ns][cell.buf] = {}
-      place(want[M.ns][cell.buf], view.diagnostics, 0)
+    local visible = cell ~= nil and visible_buffers[cell.buf] == true
+    if cell and nb.served and api.nvim_buf_is_valid(cell.buf) then
+      nb.served.book:set_diagnostics_enabled(cell.buf, visible)
     end
-    for server, found in pairs(view.served) do
-      local ns = M.server_ns(server)
-      want[ns] = want[ns] or { [nb.buf] = {} }
-      place(want[ns][nb.buf], found, span.first - 1)
+    if visible then add(M.ns, cell.buf, view.diagnostics, 0) end
+    add(visible and preview_ns or M.ns, nb.buf, view.diagnostics, row_offset)
+    for server, diagnostics in pairs(view.served) do
+      -- Code actions use the original report in the cell's LSP namespace.
+      add(visible and preview_ns or M.server_ns(server), nb.buf, diagnostics, row_offset)
     end
   end
-  -- Setting diagnostics redraws them, so only what changed is set.
-  for ns, buffers in pairs(want) do
-    local shown = nb.diagnosed[ns] or {}
-    nb.diagnosed[ns] = shown
+  for ns, buffers in pairs(current) do
+    local previous = nb.diagnosed[ns] or {}
     for buf, list in pairs(buffers) do
-      if api.nvim_buf_is_valid(buf) and not vim.deep_equal(shown[buf], list) then
-        vim.diagnostic.set(ns, buf, list)
-        shown[buf] = list
+      if api.nvim_buf_is_valid(buf) and not vim.deep_equal(previous[buf], list) then
+        if ns == preview_ns then
+          -- A preview has no stored diagnostics for Neovim to read on InsertLeave.
+          vim.diagnostic.show(ns, buf, list, { update_in_insert = true })
+        else
+          vim.diagnostic.set(ns, buf, list)
+        end
       end
     end
   end
-  -- Whatever is no longer said goes: of a server that has nothing left to
-  -- say, and of a buffer that outlives its cell, as a draft of a cell
-  -- removed on the host does.
-  for ns, shown in pairs(nb.diagnosed) do
-    for buf in pairs(shown) do
-      if not (want[ns] and want[ns][buf]) then
-        if api.nvim_buf_is_valid(buf) then vim.diagnostic.reset(ns, buf) end
-        shown[buf] = nil
-      end
+  -- A draft buffer can outlive a cell removed from the notebook.
+  for ns, buffers in pairs(nb.diagnosed) do
+    for buf in pairs(buffers) do
+      if not (current[ns] and current[ns][buf]) and api.nvim_buf_is_valid(buf) then vim.diagnostic.reset(ns, buf) end
     end
   end
+  nb.diagnosed = current
 end
 
 return M

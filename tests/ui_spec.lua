@@ -169,18 +169,36 @@ return {
     images.terminal, images.supported = real, false
   end,
 
-  ["a redraw of the notebook window brings its images up to date"] = function()
-    local images = require("marimo.ui.images")
-    local real, placed = images.terminal, 0
-    images.terminal = { transmit = function() end, place = function() placed = placed + 1 end, delete = function() end }
-    images.supported = true
+  ["a redraw places the image and an unfocused hover hides it until dismissed"] = function()
     local program = attach()
+    local images = require("marimo.ui.images")
+    local real, at = images.terminal, nil
+    images.terminal = {
+      transmit = function() end,
+      place = function(_, placement) at = placement end,
+      delete = function() at = nil end,
+    }
+    images.supported = true
     program:dispatch(Msg.received_events(t.result("a", "x = 1", { mimetype = "image/png", data = t.png(640, 480) })))
     program:render()
     vim.cmd.redraw()
-    vim.wait(50, function() return placed > 0 end)
-    t.eq(1, placed)
+    assert(vim.wait(200, function() return at ~= nil end), "redraw places the image")
+    keys("<CR>")
+    local function popup(row)
+      return api.nvim_open_win(api.nvim_create_buf(false, true), false, {
+        relative = "editor", row = row, col = at.col - 1, width = 8, height = 1, border = "rounded",
+      })
+    end
+    local above = popup(0)
+    -- Only the bottom border reaches the first row of the image.
+    local hover = popup(at.row - 3)
+    local hidden = vim.wait(200, function() return at == nil end)
+    api.nvim_win_close(hover, true)
+    local restored = vim.wait(200, function() return at ~= nil end)
+    api.nvim_win_close(above, true)
     images.terminal, images.supported = real, false
+    assert(hidden, "the hover border hides the image")
+    assert(restored, "the image returns with the other popup still open")
   end,
 
   ["images are sent again when focus returns, since the terminal may have dropped them"] = function()
@@ -337,7 +355,7 @@ return {
     t.eq("", api.nvim_buf_call(other, require("marimo").statusline), "and any other buffer has none")
   end,
 
-  ["marimo's diagnostics show on the notebook where the cell's source is, and in the cell's own buffer"] = function()
+  ["marimo diagnostics follow the visible cell buffer and keep a preview on the notebook"] = function()
     local program = attach()
     local nb = program.ui
     local ns = require("marimo.ui.diagnostics").ns
@@ -361,6 +379,16 @@ return {
     program:render()
     t.eq({ { 1, 0, 1, vim.diagnostic.severity.ERROR, "Multiple cells define z", "marimo", "multiple-definitions" } }, shown(api.nvim_get_current_buf()))
     local cell = api.nvim_get_current_buf()
+    t.eq({}, shown(nb.buf), "the notebook still draws the finding without listing it twice")
+    local decorations = api.nvim_buf_get_extmarks(nb.buf, -1, { first, 0 }, { first, -1 }, { details = true })
+    assert(vim.iter(decorations):any(function(mark) return mark[4].hl_group == "DiagnosticUnderlineError" end))
+    keys("<Esc>")
+    assert(vim.wait(500, function() return #shown(nb.buf) == 1 and #shown(cell) == 0 end))
+    keys("<CR>")
+    assert(vim.wait(500, function() return #shown(cell) == 1 and #shown(nb.buf) == 0 end))
+    vim.cmd.tabnew()
+    assert(vim.wait(500, function() return #shown(nb.buf) == 1 and #shown(cell) == 0 end))
+    vim.cmd.tabclose()
     analysed({})
     t.eq({ {}, {} }, { shown(nb.buf), shown(cell) }, "and go when the host finds nothing")
     -- A cell removed on the host leaves its draft in a buffer; what was said of the cell goes.
@@ -504,6 +532,21 @@ return {
     keys("<C-o>")
     vim.wait(1000, function() return nb.float ~= nil end, 5)
     t.eq({ nb.buf, "b", nb.editors.b.buf }, { api.nvim_win_get_buf(parent), nb.float and nb.float.id, api.nvim_get_current_buf() })
+  end,
+
+  ["a picker jump from the overview opens the cell at the diagnostic"] = function()
+    local nb = attach().ui
+    local parent = api.nvim_get_current_win()
+    keys("j<CR>")
+    local cell = api.nvim_get_current_buf()
+    keys("<Esc>gg")
+    vim.cmd("buffer " .. cell)
+    api.nvim_win_set_cursor(parent, { 2, 4 })
+    assert(vim.wait(500, function() return nb.float ~= nil end))
+    t.eq(nb.buf, api.nvim_win_get_buf(parent))
+    t.eq({ cell, { 2, 4 } }, { api.nvim_get_current_buf(), api.nvim_win_get_cursor(0) })
+    keys("<Esc>")
+    t.eq({ parent, "b" }, { api.nvim_get_current_win(), nb:current() })
   end,
 
   ["a buffer another window already shows leaves the editor's window all the same"] = function()

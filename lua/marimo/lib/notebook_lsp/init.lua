@@ -29,7 +29,7 @@ M.suffix = "+notebook"
 ---@field path? string The notebook's file, to root servers by.
 ---@field root? string Its project, when no root marker says.
 ---@field server? fun(name: string): { settings?: table, address?: string }? What to add or change for one server.
----@field on_diagnostics? fun(server: string, cell: string, diagnostics: table[], encoding: string) A server said this of a cell: LSP diagnostics, with the encoding their positions count in. May be called at any time.
+---@field on_diagnostics? fun(server: string, cell_uri: string, diagnostics: lsp.Diagnostic[], position_encoding: string) Receives the full report for a cell. An empty list clears the previous report.
 
 ---@class marimo.lsp.Entry A notebook on one server.
 ---@field book marimo.lsp.Book
@@ -42,7 +42,8 @@ M.suffix = "+notebook"
 ---@field held? boolean The server has the cell, as part of the notebook.
 ---@field buf? integer The buffer attached for it.
 ---@field buffer? { text: string, version: integer } The buffer's text as Neovim last sent it.
----@field said? table[] The diagnostics the server last pushed for it.
+---@field diagnostics? lsp.Diagnostic[] Latest report from this server. An empty list clears earlier diagnostics.
+---@field diagnostics_enabled? boolean Whether Neovim publishes this server's diagnostics in the attached cell buffer.
 
 ---@class marimo.lsp.Connection A connection to a server, as a config's `cmd` gives it. Neovim 0.12 calls it `vim.lsp.rpc.PublicClient` and 0.13 `vim.lsp.rpc.Client`; this names only what is used of it.
 ---@field request fun(method: string, params: table?, callback: fun(err: table?, result: any), notify_reply_callback?: fun(message_id: integer)): boolean, integer?
@@ -75,14 +76,13 @@ M.refused = {}
 ---@param address string
 local function kind(name, notebook, address) return table.concat({ name, notebook.type, address:match("^(%a[%w+.-]*):") or "" }, "\n") end
 
---- Tell the caller, and Neovim if it has the cell open, what a server
---- says of a cell.
+--- Save the latest report for the cell and deliver it to the notebook callback.
 ---@param session marimo.lsp.Session
 ---@param uri string
 ---@param cell marimo.lsp.CellState
----@param diagnostics table[]
-local function say(session, uri, cell, diagnostics)
-  cell.said = diagnostics
+---@param diagnostics lsp.Diagnostic[]
+local function record_diagnostics(session, uri, cell, diagnostics)
+  cell.diagnostics = diagnostics
   local listen = cell.entry.book.opts.on_diagnostics
   if not listen then return end
   local client = session.client_id and vim.lsp.get_client_by_id(session.client_id)
@@ -95,11 +95,11 @@ end
 ---@param uri string
 local function drop(session, uri)
   local cell = session.cells[uri]
-  if cell.said and #cell.said > 0 then
-    say(session, uri, cell, {})
+  if cell.diagnostics and #cell.diagnostics > 0 then
+    record_diagnostics(session, uri, cell, {})
     if cell.buffer and session.client then session.client.notification("textDocument/publishDiagnostics", { uri = uri, diagnostics = {} }) end
   end
-  cell.said, cell.held = nil, false
+  cell.diagnostics, cell.held = nil, false
   if not cell.buf then session.cells[uri] = nil end
 end
 
@@ -188,11 +188,11 @@ end
 local from_buffer = {
   ["textDocument/didOpen"] = function(session, uri, cell, params)
     cell.buffer = { text = params.textDocument.text, version = params.textDocument.version }
-    -- Neovim has only now met this document, and the server will not say
-    -- again what it has already said of it.
+    -- The server may have diagnosed this cell before Neovim attached its buffer.
+    -- Once the buffer opens, publish the report the server already sent.
     vim.schedule(function()
-      if session.closed or not cell.buffer or not cell.said or session.cells[uri] ~= cell then return end
-      session.client.notification("textDocument/publishDiagnostics", { uri = uri, diagnostics = cell.said })
+      if session.closed or not cell.buffer or not cell.diagnostics_enabled or not cell.diagnostics or session.cells[uri] ~= cell then return end
+      session.client.notification("textDocument/publishDiagnostics", { uri = uri, diagnostics = cell.diagnostics })
     end)
   end,
   ["textDocument/didChange"] = function(_, _, cell, params)
@@ -217,9 +217,9 @@ local function proxy(session, inner)
     ours.notification = function(method, params)
       local cell = method == "textDocument/publishDiagnostics" and type(params) == "table" and session.cells[params.uri]
       if cell then
-        say(session, params.uri, cell, params.diagnostics or {})
-        -- Forwarding diagnostics for an unopened cell would create a buffer for it.
-        if not cell.buffer then return end
+        record_diagnostics(session, params.uri, cell, params.diagnostics or {})
+        -- Neovim's handler would create a buffer for an unopened cell.
+        if not cell.buffer or not cell.diagnostics_enabled then return end
       end
       return dispatchers.notification(method, params)
     end
@@ -229,7 +229,7 @@ local function proxy(session, inner)
       if M.sessions[session.key] == session then M.sessions[session.key] = nil end
       for _, entry in ipairs(vim.list_slice(session.entries)) do
         for uri, cell in pairs(session.cells) do
-          if cell.entry == entry and cell.said and #cell.said > 0 then say(session, uri, cell, {}) end
+          if cell.entry == entry and cell.diagnostics and #cell.diagnostics > 0 then record_diagnostics(session, uri, cell, {}) end
         end
         release(session, entry)
       end
@@ -316,6 +316,8 @@ Book.__index = Book
 
 --- Open a notebook on every server the user has enabled for its filetype,
 --- starting the ones not yet running.
+--- The `on_diagnostics` callback can run during a notebook update, including
+--- for cells that have never had a buffer. Its ranges use the server's position encoding.
 ---@param notebook marimo.lsp.Notebook
 ---@param opts marimo.lsp.Options
 ---@return marimo.lsp.Book
@@ -367,15 +369,36 @@ function Book:update(notebook)
   end
 end
 
---- Give a cell's buffer to the notebook's servers. The buffer's name is
---- the cell's URI.
----@param buf integer
-function Book:attach(buf)
+--- Attach a cell buffer to this notebook's language servers.
+--- For a hidden editor, pass false and call `set_diagnostics_enabled` when the editor becomes visible.
+---@param buf integer Buffer whose name matches the cell URI.
+---@param diagnostics_enabled? boolean Publish server diagnostics in this buffer on attachment. Defaults to true.
+function Book:attach(buf, diagnostics_enabled)
   local uri = uri_of_buf(buf)
   for session, entry in pairs(self.entries) do
     local cell = session.cells[uri] or { entry = entry }
     session.cells[uri], cell.buf = cell, buf
+    cell.diagnostics_enabled = diagnostics_enabled ~= false
     vim.lsp.buf_attach_client(buf, session.client_id)
+  end
+end
+
+--- Set whether Neovim publishes this notebook's LSP diagnostics in a cell buffer.
+--- Disabling clears each server's entries from `vim.diagnostic.get(buf)`.
+--- The buffer stays attached and `on_diagnostics` continues to receive reports.
+--- Enabling restores the latest report from each server.
+---@param buf integer Attached cell buffer.
+---@param enabled boolean
+function Book:set_diagnostics_enabled(buf, enabled)
+  local uri = uri_of_buf(buf)
+  for session in pairs(self.entries) do
+    local cell = session.cells[uri]
+    if cell and cell.buf == buf and cell.diagnostics_enabled ~= enabled then
+      cell.diagnostics_enabled = enabled
+      if cell.buffer and cell.diagnostics and #cell.diagnostics > 0 then
+        session.client.notification("textDocument/publishDiagnostics", { uri = uri, diagnostics = enabled and cell.diagnostics or {} })
+      end
+    end
   end
 end
 

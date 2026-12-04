@@ -78,7 +78,7 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 ---@field editors table<string, marimo.ui.Editor> Cell buffers, by cell id.
 ---@field served? marimo.ui.Served The notebook as its language servers have it.
 ---@field away? marimo.ui.Away A jump out of a cell took the notebook from its window. It stays attached until it is shown again.
----@field diagnosed table<integer, table<integer, vim.Diagnostic.Set[]>> Diagnostics as last set, by namespace and buffer, to set only what changes.
+---@field diagnosed table<integer, table<integer, vim.Diagnostic[]>> Published diagnostics and notebook previews from the previous draw, keyed by namespace and buffer.
 ---@field float? marimo.ui.Float The open cell editor.
 ---@field stale table<string, true> The cells whose frame says they need a run.
 ---@field stale_since table<string, integer> When each cell that will soon say so began to need one, in milliseconds.
@@ -315,7 +315,7 @@ api.nvim_set_decoration_provider(edges, {
     local self = by_buf[buf]
     local frame = self and self.frame
     if not frame then return false end
-    images.schedule(self) -- a redraw is the one time an image's place can change
+    images.schedule(self)
     local info = vim.fn.getwininfo(win)[1]
     local width = info.width - info.textoff
     if width < 4 then return false end
@@ -584,8 +584,9 @@ function M.create(program)
     end
   end)
   on("WinScrolled", function() editor.position(self) end)
-  api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = function() program:schedule_render() end })
+  api.nvim_create_autocmd({ "WinResized", "VimResized", "TabEnter" }, { group = group, callback = function() program:schedule_render() end })
   on("BufWinLeave", function() self:left() end)
+  on("BufLeave", function() jumps.left_notebook(self) end)
   on("BufWinEnter", function() jumps.returned(self) end)
   api.nvim_create_autocmd("BufWinEnter", { group = group, callback = function(args) jumps.entered(self, args.buf) end })
   api.nvim_create_autocmd("BufReadCmd", { group = group, pattern = "marimo://*/cell/*", callback = function(args) jumps.adopt(self, args.buf) end })

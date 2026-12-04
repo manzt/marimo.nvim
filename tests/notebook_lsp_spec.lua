@@ -218,7 +218,7 @@ return {
     s.done()
   end,
 
-  ["what a server pushes for a cell goes to the caller, and to Neovim only for a cell with a buffer"] = function()
+  ["cell reports reach the notebook even when buffer diagnostics are disabled"] = function()
     local s = server({ notebookDocumentSync = takes_notebooks })
     local said = {}
     local book = s.open(notebook({ cell("a", "x = 1"), cell("b", "y = x"), cell("c", "z = y") }), {
@@ -233,6 +233,14 @@ return {
     settle()
     t.eq({ { true, "a", { "about a" }, "utf-16" }, { true, "b", { "about b" }, "utf-16" } }, said)
     t.eq({ "about b" }, messages(vim.diagnostic.get(b)))
+    book:set_diagnostics_enabled(b, false)
+    s.push("b", "updated while hidden")
+    settle()
+    t.eq({}, messages(vim.diagnostic.get(b)))
+    t.eq({ true, "b", { "updated while hidden" }, "utf-16" }, said[#said])
+    book:set_diagnostics_enabled(b, true)
+    settle()
+    t.eq({ "updated while hidden" }, messages(vim.diagnostic.get(b)))
     t.eq(-1, vim.fn.bufnr(cell("a", "").uri), "Neovim would have made a buffer for the name")
     -- A cell that gains a buffer: Neovim is handed what the server already said of it.
     local a = buffer("a", "x = 1", s.filetype)

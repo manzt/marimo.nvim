@@ -55,15 +55,16 @@ function M.draw(nb, frame)
   served = { book = book, document = document, python = python }
   nb.served = served
   for _, cell in pairs(nb.editors) do
-    if api.nvim_buf_is_valid(cell.buf) then served.book:attach(cell.buf) end
+    if api.nvim_buf_is_valid(cell.buf) then M.attach(nb, cell.buf) end
   end
 end
 
---- Give a cell's buffer to the notebook's servers.
+--- Attach a cell buffer and publish its diagnostics there if it is visible
+--- in the current tab. Hidden cells have their diagnostics on the notebook.
 ---@param nb marimo.ui.Notebook
 ---@param buf integer
 function M.attach(nb, buf)
-  if nb.served then nb.served.book:attach(buf) end
+  if nb.served then nb.served.book:attach(buf, vim.fn.bufwinid(buf) ~= -1) end
 end
 
 --- Take the notebook off its servers.
