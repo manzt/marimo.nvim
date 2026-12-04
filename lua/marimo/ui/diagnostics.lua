@@ -8,17 +8,16 @@
 --     No language server knows these.
 --   * a language server's, by server.
 --
--- On the notebook's buffer, where a cell is text and not a buffer, both
--- are shown, moved down to where the cell's source is. Each source has a
--- namespace of its own there. In a cell's buffer only marimo's are set
--- here: Neovim's client shows a server's there itself, under the server's
--- own namespace, where a code action looks for them.
+-- A finding belongs to the cell buffer while a window shows it, otherwise
+-- to the notebook. A second window of the notebook can still draw a copy
+-- without adding a second location to Neovim's diagnostic lists.
 
 local api = vim.api
 
 local M = {}
 
 M.ns = api.nvim_create_namespace("marimo")
+local preview = api.nvim_create_namespace("marimo.cell-preview")
 
 --- The namespace a language server's findings are shown under, on the notebook.
 ---@param server string
@@ -32,12 +31,16 @@ local severities = {
   hint = vim.diagnostic.severity.HINT,
 }
 
----@param into vim.Diagnostic.Set[]
+---@param into vim.Diagnostic[]
 ---@param found marimo.Diagnostic[]
 ---@param down integer Rows to move each one by.
-local function place(into, found, down)
+---@param buf integer
+---@param ns integer
+local function place(into, found, down, buf, ns)
   for _, item in ipairs(found) do
     into[#into + 1] = {
+      bufnr = buf,
+      namespace = ns,
       lnum = item.lnum + down,
       col = item.col,
       end_lnum = item.end_lnum + down,
@@ -54,20 +57,34 @@ end
 ---@param nb marimo.ui.Notebook
 ---@param frame marimo.Frame
 function M.draw(nb, frame)
-  ---@type table<integer, table<integer, vim.Diagnostic.Set[]>> By namespace, then buffer.
+  local visible = {}
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do visible[api.nvim_win_get_buf(win)] = true end
+  ---@type table<integer, table<integer, vim.Diagnostic[]>> By namespace, then buffer.
   local want = { [M.ns] = { [nb.buf] = {} } }
+  local copies = {} ---@type vim.Diagnostic[]
   for _, span in ipairs(frame.spans) do
-    local view = frame.cells[span.id]
-    place(want[M.ns][nb.buf], view.diagnostics, span.first - 1)
+    local view, down = frame.cells[span.id], span.first - 1
     local cell = nb.editors[span.id]
-    if cell and api.nvim_buf_is_valid(cell.buf) then
+    local shown = cell and visible[cell.buf]
+    if cell and nb.served and api.nvim_buf_is_valid(cell.buf) then
+      nb.served.book:show_diagnostics(cell.buf, shown == true)
+    end
+    if shown then
       want[M.ns][cell.buf] = {}
-      place(want[M.ns][cell.buf], view.diagnostics, 0)
+      place(want[M.ns][cell.buf], view.diagnostics, 0, cell.buf, M.ns)
+      place(copies, view.diagnostics, down, nb.buf, preview)
+    else
+      place(want[M.ns][nb.buf], view.diagnostics, down, nb.buf, M.ns)
     end
     for server, found in pairs(view.served) do
-      local ns = M.server_ns(server)
-      want[ns] = want[ns] or { [nb.buf] = {} }
-      place(want[ns][nb.buf], found, span.first - 1)
+      if shown then
+        -- The native LSP namespace owns the cell copy, including code-action data.
+        place(copies, found, down, nb.buf, preview)
+      else
+        local ns = M.server_ns(server)
+        want[ns] = want[ns] or { [nb.buf] = {} }
+        place(want[ns][nb.buf], found, down, nb.buf, ns)
+      end
     end
   end
   -- Setting diagnostics redraws them, so only what changed is set.
@@ -91,6 +108,12 @@ function M.draw(nb, frame)
         shown[buf] = nil
       end
     end
+  end
+  if not vim.deep_equal(nb.diagnostic_copies, copies) then
+    -- An explicit list is display-only. Deferring it until InsertLeave would
+    -- make Neovim read the (empty) saved list for this namespace instead.
+    vim.diagnostic.show(preview, nb.buf, copies, { update_in_insert = true })
+    nb.diagnostic_copies = copies
   end
 end
 

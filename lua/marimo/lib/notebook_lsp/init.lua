@@ -43,6 +43,7 @@ M.suffix = "+notebook"
 ---@field buf? integer The buffer attached for it.
 ---@field buffer? { text: string, version: integer } The buffer's text as Neovim last sent it.
 ---@field said? table[] The diagnostics the server last pushed for it.
+---@field show_diagnostics? boolean Whether Neovim should publish diagnostics on the attached buffer.
 
 ---@class marimo.lsp.Connection A connection to a server, as a config's `cmd` gives it. Neovim 0.12 calls it `vim.lsp.rpc.PublicClient` and 0.13 `vim.lsp.rpc.Client`; this names only what is used of it.
 ---@field request fun(method: string, params: table?, callback: fun(err: table?, result: any), notify_reply_callback?: fun(message_id: integer)): boolean, integer?
@@ -191,7 +192,7 @@ local from_buffer = {
     -- Neovim has only now met this document, and the server will not say
     -- again what it has already said of it.
     vim.schedule(function()
-      if session.closed or not cell.buffer or not cell.said or session.cells[uri] ~= cell then return end
+      if session.closed or not cell.buffer or not cell.show_diagnostics or not cell.said or session.cells[uri] ~= cell then return end
       session.client.notification("textDocument/publishDiagnostics", { uri = uri, diagnostics = cell.said })
     end)
   end,
@@ -218,8 +219,9 @@ local function proxy(session, inner)
       local cell = method == "textDocument/publishDiagnostics" and type(params) == "table" and session.cells[params.uri]
       if cell then
         say(session, params.uri, cell, params.diagnostics or {})
-        -- Forwarding diagnostics for an unopened cell would create a buffer for it.
-        if not cell.buffer then return end
+        -- Forwarding an unopened cell would create a buffer. Hidden editors
+        -- already have these findings on the notebook.
+        if not cell.buffer or not cell.show_diagnostics then return end
       end
       return dispatchers.notification(method, params)
     end
@@ -370,12 +372,31 @@ end
 --- Give a cell's buffer to the notebook's servers. The buffer's name is
 --- the cell's URI.
 ---@param buf integer
-function Book:attach(buf)
+---@param show_diagnostics? boolean Defaults to true.
+function Book:attach(buf, show_diagnostics)
   local uri = uri_of_buf(buf)
   for session, entry in pairs(self.entries) do
     local cell = session.cells[uri] or { entry = entry }
     session.cells[uri], cell.buf = cell, buf
+    cell.show_diagnostics = show_diagnostics ~= false
     vim.lsp.buf_attach_client(buf, session.client_id)
+  end
+end
+
+--- Move diagnostics off a hidden cell buffer while its notebook reports them.
+--- Keep the LSP attachment and replay the latest server report when it is shown.
+---@param buf integer
+---@param show boolean
+function Book:show_diagnostics(buf, show)
+  local uri = uri_of_buf(buf)
+  for session in pairs(self.entries) do
+    local cell = session.cells[uri]
+    if cell and cell.buf == buf and cell.show_diagnostics ~= show then
+      cell.show_diagnostics = show
+      if cell.buffer and cell.said and #cell.said > 0 then
+        session.client.notification("textDocument/publishDiagnostics", { uri = uri, diagnostics = show and cell.said or {} })
+      end
+    end
   end
 end
 

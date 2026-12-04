@@ -78,7 +78,8 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 ---@field editors table<string, marimo.ui.Editor> Cell buffers, by cell id.
 ---@field served? marimo.ui.Served The notebook as its language servers have it.
 ---@field away? marimo.ui.Away A jump out of a cell took the notebook from its window. It stays attached until it is shown again.
----@field diagnosed table<integer, table<integer, vim.Diagnostic.Set[]>> Diagnostics as last set, by namespace and buffer, to set only what changes.
+---@field diagnosed table<integer, table<integer, vim.Diagnostic[]>> Diagnostics as last set, by namespace and buffer, to set only what changes.
+---@field diagnostic_copies? vim.Diagnostic[] Display-only findings on the notebook for cells visible in their own windows.
 ---@field float? marimo.ui.Float The open cell editor.
 ---@field stale table<string, true> The cells whose frame says they need a run.
 ---@field stale_since table<string, integer> When each cell that will soon say so began to need one, in milliseconds.
@@ -584,7 +585,7 @@ function M.create(program)
     end
   end)
   on("WinScrolled", function() editor.position(self) end)
-  api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = function() program:schedule_render() end })
+  api.nvim_create_autocmd({ "WinResized", "VimResized", "TabEnter" }, { group = group, callback = function() program:schedule_render() end })
   on("BufWinLeave", function() self:left() end)
   on("BufLeave", function() jumps.left_notebook(self) end)
   on("BufWinEnter", function() jumps.returned(self) end)
