@@ -138,6 +138,33 @@ return {
     t.eq(false, alive())
   end,
 
+  ["a record is read whether or not its URL has a path"] = function()
+    local process = sleeper()
+    local directory = vim.fn.tempname()
+    assert(vim.uv.fs_mkdir(directory, tonumber("700", 8)))
+    local urls = {
+      ["bare.json"] = "http://127.0.0.1:52816",
+      ["path.json"] = "http://127.0.0.1:2718/api/marimo/v1",
+      ["ipv6.json"] = "http://[::1]:9000",
+      ["junk.json"] = "http://127.0.0.1:52816abc",
+      ["remote.json"] = "http://10.0.0.1:52816",
+    }
+    for name, url in pairs(urls) do
+      local path = vim.fs.joinpath(directory, name)
+      local record = { version = 1, name = "akan", url = url, token = "t", process = process }
+      vim.fn.writefile({ vim.json.encode(record) }, path)
+      vim.uv.fs_chmod(path, tonumber("600", 8))
+    end
+    local real = discovery.directory
+    discovery.directory = function() return directory end
+    local found = vim.tbl_map(function(host) return host.key end, discovery.hosts())
+    discovery.directory = real
+    table.sort(found)
+    t.eq({ "bare.json", "ipv6.json", "path.json" }, found, "a loopback URL may end at its port")
+    vim.uv.kill(process.pid, "sigkill")
+    vim.fn.delete(directory, "rf")
+  end,
+
   ["a process that only shares the record's id is left alone"] = function()
     local process, alive = sleeper()
     -- The record is of an earlier process, which had this id before.
