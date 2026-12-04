@@ -263,6 +263,7 @@ local function create(nb, id, code, buf)
       cell.cursor = api.nvim_win_get_cursor(nb.float.win)
     end
   end)
+  -- Once the windows settle, draw diagnostics in the buffer that now owns them.
   on("BufWinEnter", function() program:schedule_render() end)
   on("BufWinLeave", function()
     program:schedule_render()

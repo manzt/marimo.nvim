@@ -1,23 +1,22 @@
--- Draw PNG output under its cell, with the Kitty graphics protocol.
+-- Draw a cell's PNG output using the Kitty graphics protocol.
 --
--- A terminal image sits at a screen position, not a buffer position, and the
--- terminal does not clip it to a window. So the notebook reserves blank rows
--- under the cell (`rows`), and `sync` keeps each image over the part of those
--- rows that is on screen: when a cell is partly scrolled out of the window,
--- the image is cropped to the rows that remain.
+-- The notebook reserves blank rows below the cell. The terminal places the
+-- image at screen coordinates, so scrolling can change both its position and
+-- how much of it fits in the window.
 --
--- An image is sent to the terminal once and placed again only when the part
--- of it on screen changes. Redraws and window events keep placements in sync.
+-- A hover or other popup can cover those rows. While it overlaps the output,
+-- `sync` removes the image. When the area is clear, it sends the PNG again
+-- from the cell's existing output.
 
 local api = vim.api
 
 local M = {}
 
----@class marimo.ui.Placement Where an image is drawn.
----@field row integer Screen row of its first visible row.
----@field col integer
----@field rows integer Rows shown.
----@field skip integer Rows of the image hidden above the window's top.
+---@class marimo.ui.Placement Visible portion of an image in terminal character cells.
+---@field row integer First visible screen row, counted from one.
+---@field col integer Leftmost screen column, counted from one.
+---@field rows integer Number of visible image rows.
+---@field skip integer Number of image rows cropped from the top.
 
 ---@class marimo.ui.Image An image the terminal holds.
 ---@field id integer
@@ -132,22 +131,24 @@ end
 ---@type table<marimo.ui.Notebook, table<string, marimo.ui.Image>>
 local shown = setmetatable({}, { __mode = "k" })
 
---- Neovim returns a float's border as "none" or eight clockwise edge and
---- corner characters. An edge can be empty or carry its own highlight.
-local function border_size(border, index)
+--- Return the thickness of one edge of a floating window, in screen cells.
+---@param border string|(string|table)[]|nil Border returned by `nvim_win_get_config`.
+---@param index 2|4|6|8 Top, right, bottom, or left in Neovim's clockwise border array.
+---@return 0|1
+local function border_thickness(border, index)
   if type(border) ~= "table" then return 0 end
   local edge = border[index]
   if type(edge) == "table" then edge = edge[1] end
   return edge == "" and 0 or 1
 end
 
---- The part of a cell's image rows that is on screen, if any.
+--- Find where the visible image rows fit in the notebook window.
 ---@param nb marimo.ui.Notebook
 ---@param win integer
 ---@param span marimo.Span
 ---@param cell marimo.CellView
----@return marimo.ui.Placement?
-local function visible(nb, win, span, cell)
+---@return marimo.ui.Placement? placement Nil if no rows are visible or a popup overlaps the output.
+local function visible_placement(nb, win, span, cell)
   local info = vim.fn.getwininfo(win)[1]
   local view, folded = api.nvim_win_call(win, function() return vim.fn.winsaveview(), vim.fn.foldclosed(span.bottom) ~= -1 end)
   if folded then return end
@@ -167,15 +168,16 @@ local function visible(nb, win, span, cell)
   local rows = math.min(total - skip, info.winrow + info.height - top)
   if rows <= 0 then return end
   local col = info.wincol + info.textoff + 2
-  -- Kitty picks the image width, so check the reserved output columns.
-  for _, float in ipairs(api.nvim_tabpage_list_wins(0)) do
-    local config = api.nvim_win_get_config(float)
-    if config.relative ~= "" and not config.hide and not (nb.float and float == nb.float.win) then
-      local popup = vim.fn.getwininfo(float)[1]
-      local height = popup.height + popup.winbar + border_size(config.border, 2) + border_size(config.border, 6)
-      local width = popup.width + border_size(config.border, 4) + border_size(config.border, 8)
-      local same_rows = popup.winrow < top + rows and top < popup.winrow + height
-      if same_rows and popup.wincol < info.wincol + info.width and col < popup.wincol + width then return end
+  -- The terminal chooses the scaled width. Even a narrow image uses the full
+  -- reserved output width for this overlap check.
+  for _, other_win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    local config = api.nvim_win_get_config(other_win)
+    if config.relative ~= "" and not config.hide and not (nb.float and other_win == nb.float.win) then
+      local popup = vim.fn.getwininfo(other_win)[1]
+      local height = popup.height + popup.winbar + border_thickness(config.border, 2) + border_thickness(config.border, 6)
+      local width = popup.width + border_thickness(config.border, 4) + border_thickness(config.border, 8)
+      local rows_overlap = popup.winrow < top + rows and top < popup.winrow + height
+      if rows_overlap and popup.wincol < info.wincol + info.width and col < popup.wincol + width then return end
     end
   end
   return { row = top, col = col, rows = rows, skip = skip }
@@ -190,7 +192,7 @@ function M.clear(nb)
   shown[nb] = nil
 end
 
---- Make the terminal's images match the notebook's frame and scroll position.
+--- Update terminal images to match the notebook output and visible windows.
 ---@param nb marimo.ui.Notebook
 function M.sync(nb)
   local frame = nb.frame
@@ -207,7 +209,7 @@ function M.sync(nb)
   for _, span in ipairs(frame.spans) do
     local cell, image = frame.cells[span.id], images[span.id]
     local picture = cell.image
-    local at = picture and visible(nb, win, span, cell)
+    local at = picture and visible_placement(nb, win, span, cell)
     if picture and not at then
       if image then M.terminal.delete(image.id) end
       images[span.id] = nil

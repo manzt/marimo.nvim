@@ -78,7 +78,7 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 ---@field editors table<string, marimo.ui.Editor> Cell buffers, by cell id.
 ---@field served? marimo.ui.Served The notebook as its language servers have it.
 ---@field away? marimo.ui.Away A jump out of a cell took the notebook from its window. It stays attached until it is shown again.
----@field diagnosed table<integer, table<integer, vim.Diagnostic[]>> Diagnostics as last set, by namespace and buffer, to set only what changes.
+---@field diagnosed table<integer, table<integer, vim.Diagnostic[]>> Published diagnostics and notebook previews from the previous draw, keyed by namespace and buffer.
 ---@field float? marimo.ui.Float The open cell editor.
 ---@field stale table<string, true> The cells whose frame says they need a run.
 ---@field stale_since table<string, integer> When each cell that will soon say so began to need one, in milliseconds.

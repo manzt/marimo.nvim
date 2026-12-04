@@ -59,7 +59,8 @@ function M.draw(nb, frame)
   end
 end
 
---- Give a cell's buffer to the notebook's servers.
+--- Attach a cell buffer and publish its diagnostics there if it is visible
+--- in the current tab. Hidden cells have their diagnostics on the notebook.
 ---@param nb marimo.ui.Notebook
 ---@param buf integer
 function M.attach(nb, buf)

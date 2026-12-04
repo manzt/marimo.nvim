@@ -1,32 +1,16 @@
--- Where a jump out of a cell goes, and the way back.
+-- Route jumps between the notebook, its floating cell editor, and other buffers.
 --
--- A language server sends the user to other documents: a definition in a
--- file, a name's other uses in other cells. Neovim puts whatever it is sent
--- to in the current window, and in a cell that window is the cell's frame:
--- a float over the notebook, as tall as the cell, where none of a cell's
--- keys work on another buffer. 'winfixbuf' would keep the frame the cell's,
--- but by refusing the jump. So the buffer is let in, and a tick later is
--- shown where it belongs. `:edit`, Ctrl-^ and `:bnext` in a cell go the
--- same way.
+-- A picker jump from the notebook to one of its editable cells opens the
+-- cell editor at the destination. Jumps between cells reuse the editor
+-- window, so its jumplist and tag stack can take the user back.
 --
---   ANOTHER CELL of the notebook opens in the editor. The window is the
---   same one, so its tag stack and jumplist lead back: Ctrl-T and Ctrl-O
---   return to the cell left, where it was left.
+-- A jump to a file opens it in the notebook's window. Commands such as
+-- `:edit` and `:bnext` can also open another buffer there. The notebook
+-- stays attached. Returning with Ctrl-O, or Ctrl-T after a tag jump,
+-- reopens the cell at its saved cursor position.
 --
---   ANYTHING ELSE takes the notebook's window, and the editor closes. The
---   notebook is where to come back to, so before it goes it is put on that
---   window's jumplist, and on its tag stack when the jump was one a tag
---   stack records. Ctrl-O and Ctrl-T then show the notebook again, and
---   showing it opens the cell again, with the cursor where it was.
---
--- While the notebook is away like this it stays attached, though a clean
--- notebook otherwise detaches when it leaves its last window.
---
--- A server also names cells that have no buffer: a jump goes to one, and a
--- rename edits every cell that uses the name. Neovim makes a buffer for any
--- name it is sent, and `M.adopt` makes that buffer the cell's own, as if
--- the cell had been opened. The jump then lands on the line it meant, and
--- the edit is a change to the cell like any typed in it.
+-- An LSP jump or workspace edit can also target an unopened cell URI.
+-- Neovim creates the buffer and `adopt` fills it with the cell's source.
 
 local Msg = require("marimo.app.msg")
 local uri = require("marimo.lib.uri")
@@ -54,8 +38,9 @@ local function put_cursor(win, cursor)
   pcall(api.nvim_win_set_cursor, win, { row, cursor[2] })
 end
 
---- A picker can put a cell directly in the window that showed the notebook.
---- Let the jump set its cursor first, then open that position over the notebook.
+--- Handle BufLeave in the notebook buffer. A picker sets the destination
+--- buffer before it positions the cursor. After the jump finishes, open the
+--- destination cell over the notebook if the same window still has focus.
 ---@param nb marimo.ui.Notebook
 function M.left_notebook(nb)
   local win = api.nvim_get_current_win()
@@ -68,8 +53,8 @@ function M.left_notebook(nb)
     if not cell or not cell.editable then return end
     local cursor = api.nvim_win_get_cursor(win)
     api.nvim_win_set_buf(win, nb.buf)
-    local editor = require("marimo.ui.editor").open(nb, id)
-    if editor then put_cursor(editor, cursor) end
+    local editor_win = require("marimo.ui.editor").open(nb, id)
+    if editor_win then put_cursor(editor_win, cursor) end
   end)
 end
 

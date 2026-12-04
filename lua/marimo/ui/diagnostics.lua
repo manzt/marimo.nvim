@@ -1,25 +1,18 @@
--- What is wrong with the cells, shown through vim.diagnostic.
+-- Publish marimo and language server diagnostics through vim.diagnostic.
 --
--- Two kinds of finding reach the Frame, each placed in its cell's own
--- lines by the view:
---
---   * marimo's own. The host says what is wrong with the notebook as a
---     notebook: a name two cells define, cells that depend on each other.
---     No language server knows these.
---   * a language server's, by server.
---
--- A finding belongs to the cell buffer while a window shows it, otherwise
--- to the notebook. A second window of the notebook can still draw a copy
--- without adding a second location to Neovim's diagnostic lists.
+-- Each diagnostic has one location in a workspace picker. When a window in
+-- the current tab shows the cell buffer, that buffer owns the diagnostic.
+-- The notebook still draws a preview at the corresponding source line. For
+-- all other cells, the notebook buffer owns the diagnostic.
 
 local api = vim.api
 
 local M = {}
 
 M.ns = api.nvim_create_namespace("marimo")
-local preview = api.nvim_create_namespace("marimo.cell-preview")
+local preview_ns = api.nvim_create_namespace("marimo.cell-preview")
 
---- The namespace a language server's findings are shown under, on the notebook.
+--- Return the notebook diagnostic namespace for a language server.
 ---@param server string
 ---@return integer
 function M.server_ns(server) return api.nvim_create_namespace("marimo.lsp." .. server) end
@@ -31,26 +24,29 @@ local severities = {
   hint = vim.diagnostic.severity.HINT,
 }
 
---- Make the notebook's buffer and its cells' buffers show a frame's diagnostics.
+--- Update notebook and cell buffer diagnostics for the current tab.
 ---@param nb marimo.ui.Notebook
 ---@param frame marimo.Frame
 function M.draw(nb, frame)
-  local visible = {}
-  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do visible[api.nvim_win_get_buf(win)] = true end
+  local visible_buffers = {}
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do visible_buffers[api.nvim_win_get_buf(win)] = true end
   ---@type table<integer, table<integer, vim.Diagnostic[]>> By namespace, then buffer.
-  local want = { [preview] = { [nb.buf] = {} } }
-  ---@param found marimo.Diagnostic[]
-  local function place(ns, buf, found, down)
-    want[ns] = want[ns] or {}
-    local list = want[ns][buf] or {}
-    want[ns][buf] = list
-    for _, item in ipairs(found) do
+  local current = { [preview_ns] = { [nb.buf] = {} } }
+  ---@param ns integer
+  ---@param buf integer
+  ---@param diagnostics marimo.Diagnostic[]
+  ---@param row_offset integer Number of buffer lines before the cell's source.
+  local function add(ns, buf, diagnostics, row_offset)
+    current[ns] = current[ns] or {}
+    local list = current[ns][buf] or {}
+    current[ns][buf] = list
+    for _, item in ipairs(diagnostics) do
       list[#list + 1] = {
         bufnr = buf,
         namespace = ns,
-        lnum = item.lnum + down,
+        lnum = item.lnum + row_offset,
         col = item.col,
-        end_lnum = item.end_lnum + down,
+        end_lnum = item.end_lnum + row_offset,
         end_col = item.end_col,
         severity = severities[item.severity] or vim.diagnostic.severity.ERROR,
         message = item.message,
@@ -60,26 +56,25 @@ function M.draw(nb, frame)
     end
   end
   for _, span in ipairs(frame.spans) do
-    local view, down = frame.cells[span.id], span.first - 1
+    local view, row_offset = frame.cells[span.id], span.first - 1
     local cell = nb.editors[span.id]
-    local shown = cell and visible[cell.buf]
+    local visible = cell ~= nil and visible_buffers[cell.buf] == true
     if cell and nb.served and api.nvim_buf_is_valid(cell.buf) then
-      nb.served.book:show_diagnostics(cell.buf, shown == true)
+      nb.served.book:set_diagnostics_enabled(cell.buf, visible)
     end
-    if shown then place(M.ns, cell.buf, view.diagnostics, 0) end
-    place(shown and preview or M.ns, nb.buf, view.diagnostics, down)
-    for server, found in pairs(view.served) do
-      -- Neovim's LSP client already publishes on the visible cell buffer.
-      place(shown and preview or M.server_ns(server), nb.buf, found, down)
+    if visible then add(M.ns, cell.buf, view.diagnostics, 0) end
+    add(visible and preview_ns or M.ns, nb.buf, view.diagnostics, row_offset)
+    for server, diagnostics in pairs(view.served) do
+      -- Code actions use the original report in the cell's LSP namespace.
+      add(visible and preview_ns or M.server_ns(server), nb.buf, diagnostics, row_offset)
     end
   end
-  -- Setting diagnostics redraws them, so only what changed is set.
-  for ns, buffers in pairs(want) do
-    local shown = nb.diagnosed[ns] or {}
+  for ns, buffers in pairs(current) do
+    local previous = nb.diagnosed[ns] or {}
     for buf, list in pairs(buffers) do
-      if api.nvim_buf_is_valid(buf) and not vim.deep_equal(shown[buf], list) then
-        if ns == preview then
-          -- A deferred display would read the empty saved list on InsertLeave.
+      if api.nvim_buf_is_valid(buf) and not vim.deep_equal(previous[buf], list) then
+        if ns == preview_ns then
+          -- A preview has no stored diagnostics for Neovim to read on InsertLeave.
           vim.diagnostic.show(ns, buf, list, { update_in_insert = true })
         else
           vim.diagnostic.set(ns, buf, list)
@@ -87,15 +82,13 @@ function M.draw(nb, frame)
       end
     end
   end
-  -- Whatever is no longer said goes: of a server that has nothing left to
-  -- say, and of a buffer that outlives its cell, as a draft of a cell
-  -- removed on the host does.
-  for ns, shown in pairs(nb.diagnosed) do
-    for buf in pairs(shown) do
-      if not (want[ns] and want[ns][buf]) and api.nvim_buf_is_valid(buf) then vim.diagnostic.reset(ns, buf) end
+  -- A draft buffer can outlive a cell removed from the notebook.
+  for ns, buffers in pairs(nb.diagnosed) do
+    for buf in pairs(buffers) do
+      if not (current[ns] and current[ns][buf]) and api.nvim_buf_is_valid(buf) then vim.diagnostic.reset(ns, buf) end
     end
   end
-  nb.diagnosed = want
+  nb.diagnosed = current
 end
 
 return M

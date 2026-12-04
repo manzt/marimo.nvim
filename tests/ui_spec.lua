@@ -355,7 +355,7 @@ return {
     t.eq("", api.nvim_buf_call(other, require("marimo").statusline), "and any other buffer has none")
   end,
 
-  ["marimo's diagnostics show on the notebook where the cell's source is, and in the cell's own buffer"] = function()
+  ["marimo diagnostics follow the visible cell buffer and keep a preview on the notebook"] = function()
     local program = attach()
     local nb = program.ui
     local ns = require("marimo.ui.diagnostics").ns
