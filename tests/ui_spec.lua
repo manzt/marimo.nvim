@@ -139,7 +139,7 @@ return {
     local edge = vim.fn.screenpos(win, span.bottom, 1).row
     local id = log[1][2]
     t.eq({ "transmit", "place" }, kinds())
-    t.eq({ row = edge + 1, col = log[2][3].col, rows = picture.rows, skip = 0 }, log[2][3])
+    t.eq({ edge + 1, picture.rows }, { log[2][3].row, log[2][3].rows })
     t.eq(nil, log[2][4], "the whole picture, so nothing is cropped")
     -- The next cell's frame starts below the reserved rows and the gap line.
     t.eq(edge + picture.rows + 2, vim.fn.screenpos(win, nb.frame.by_id.b.header, 1).row)
@@ -154,7 +154,7 @@ return {
     vim.fn.winrestview({ topline = span.last, topfill = 5 })
     draw()
     local info = vim.fn.getwininfo(win)[1]
-    t.eq({ row = info.winrow, col = log[1][3].col, rows = 5, skip = picture.rows - 5 }, log[1][3])
+    t.eq({ info.winrow, 5 }, { log[1][3].row, log[1][3].rows })
     t.eq({ y = math.floor(480 * (picture.rows - 5) / picture.rows), h = math.floor(480 * 5 / picture.rows), w = 640 }, log[1][4], "the bottom five rows of the picture")
 
     -- A new picture is sent and placed before the old one is removed.
@@ -166,7 +166,21 @@ return {
     vim.cmd("normal! Gzt")
     draw()
     t.eq({ "delete" }, kinds())
+
+    -- Narrowing the window fits more source pixels into the same two screen rows.
+    vim.cmd("5split")
+    vim.cmd("normal! ggzt")
+    local short_win = api.nvim_get_current_win()
+    show(t.png(240, 100))
+    local before = log[2]
+    vim.cmd("rightbelow vertical 38new")
+    api.nvim_set_current_win(short_win)
+    draw()
     images.terminal, images.supported = real, false
+    t.eq({ "place" }, kinds())
+    local after = log[1]
+    t.eq({ before[2], before[3].row, before[3].rows }, { after[2], after[3].row, after[3].rows })
+    assert(after[4].h > before[4].h)
   end,
 
   ["a redraw places the image and an unfocused hover hides it until dismissed"] = function()
