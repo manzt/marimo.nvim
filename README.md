@@ -1,36 +1,54 @@
 # marimo.nvim
 
-A client for the [marimo host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/README.md).
+A Neovim client for the [marimo host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/README.md).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/notebook.gif">
+    <source media="(prefers-color-scheme: light)" srcset="assets/notebook-light.gif">
+    <img src="assets/notebook-light.gif" width="650" alt="Three notebooks in Rex. Editing a cell on the left streams four rows of output and changes the tide plot. The upper right shows a duplicate definition and the lower right shows type information on hover.">
+  </picture>
+</p>
+
+## Highlights
+
+- Live editing, execution, and output.
+- Inline images with [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/).
+- Hover, completion, and type diagnostics from notebook-aware language servers.
+- Marimo diagnostics for duplicate definitions and dependency cycles.
 
 ## Usage
 
-Start a local marimo host for a directory of notebooks.
+```sh
+nvim notebook.py # or notebook.md
+```
+
+Run `:MarimoEdit` to attach to the file or start a host if needed.
+
+- `:MarimoHelp` lists the keybindings for the current buffer
+- `:MarimoOpen` opens the host's web UI in the browser
+
+### Connect to a running host
+
+You can also start other local marimo hosts and [find
+notebooks](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md#local-discovery)
+in Neovim.
 
 ```sh
 uvx marimo@latest edit --sandbox ./notebooks/
 ```
 
-In Neovim, run `:Marimo` and press `e` on the notebook you want to edit. The
-picker finds running hosts on your machine through the protocol’s [local
-discovery
-records](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md#local-discovery).
+Run `:Marimo` and press `e` on a notebook to attach.
 
-You can also open a notebook file directly.
-
-```sh
-nvim my_notebook.py
-```
-
-Run `:MarimoEdit` to attach, which starts a host if needed.
-
-In the notebook, press `i` to edit a cell. `:MarimoHelp` lists the keybindings
-for the current buffer. `:MarimoOpen` opens the notebook in the host’s editor.
+<p align="center">
+  <img src="assets/notebook-picker.png" width="440" alt="The :Marimo picker shows tides.py running and two other notebooks available in the same project.">
+</p>
 
 ## Setup
 
 Requires Neovim 0.12+ and marimo 0.26+. With lazy.nvim, add `{ "manzt/marimo.nvim" }`.
 
-Call `setup` only if you want to override a default.
+Override any of these defaults with `setup`.
 
 ```lua
 require("marimo").setup({
@@ -40,6 +58,6 @@ require("marimo").setup({
 })
 ```
 
-If you enable a notebook-aware Python language server with `vim.lsp.enable`
-(for example, ty, ruff, or pyrefly), cells use it automatically. Set
-`language_servers = false` in `setup` to turn this off. [All options](lua/marimo/config.lua)
+Cells use notebook-aware servers enabled with `vim.lsp.enable`, including ty,
+ruff, and pyrefly. Set `language_servers = false` to disable them for cells.
+[All options](lua/marimo/config.lua)
