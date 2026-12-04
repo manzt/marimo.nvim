@@ -11,7 +11,7 @@ local M = {}
 
 ---@class marimo.Config.Server
 ---@field python? fun(python: { prefix: string, executable?: string }): table The settings that tell the server which Python the notebook's kernel runs in. LSP has no word for it, so each server has its own.
----@field fileless? boolean Give the server the notebook under its `marimo://` name and not as its file.
+---@field fileless? boolean Give the server the notebook under its `marimo://` name and not as its file. ruff says nothing under any address but the file's.
 
 ---@class marimo.Config.Host
 ---@field cmd string[]|fun(file: string): string[] The command that starts a host for a notebook file. A list gets the file appended.
