@@ -114,6 +114,8 @@ lua/marimo/
     notebook.lua  editor.lua  keymaps.lua  images.lua  source_lock.lua
     diagnostics.lua      marimo's findings and the language servers', through vim.diagnostic
     lsp.lua              keeps the notebook open on the user's language servers
+    jumps.lua            where a jump out of a cell goes, and the way back
+    popup.lua            a hover or diagnostic popup opened from a short cell
 
   lib/                   helpers that know nothing of marimo
     text.lua  markdown.lua  html.lua  media.lua  uri.lua
@@ -303,6 +305,19 @@ The Python is used only if a server here can read it. That is decided in the loo
 
 ty reads the setting when it starts and not after (a later `workspace/didChangeConfiguration` changed nothing in 1.0.0). So each set of settings has servers of its own: when the kernel's Python becomes known or changes, the notebook is closed on its servers and opened on servers started for that one, and the cells' buffers move with it. With a kernel already running at attach, that is two starts.
 
+### What the editor does for a server's answers
+
+A language server sends the user to other documents, and Neovim puts whatever it is sent to in the current window. In a cell that is the cell's frame. `ui/jumps.lua` has the rules, and its header the reasons:
+
+- **A buffer that is not the cell's lands in the frame.** `'winfixbuf'` would refuse the jump outright, so the buffer is let in and moved a tick later. `:edit`, Ctrl-^ and `:bnext` in a cell go the same way.
+- **Another cell** opens in the editor. The window is the same one, so its tag stack and jumplist lead back.
+- **Anything else** takes the notebook's window and the editor closes. Before it goes, the notebook is put on that window's jumplist, and on its tag stack when the jump was one a tag stack records, so Ctrl-O and Ctrl-T show the notebook again. Showing the notebook again after such a jump opens the cell where the user was in it. Where that was is read from the cell's buffer, which remembers the cursor it was left at (the `"` mark).
+- **The notebook stays attached while away.** A clean notebook otherwise detaches when it leaves its last window. (Claude chose this over opening the file in a split; the user has not said.)
+- **A cell with no buffer.** A jump goes to one, and a rename edits every cell that uses the name. Neovim makes a buffer for the name, and a `BufReadCmd` makes that buffer the cell's own, as if the cell had been opened.
+- **A popup in a short cell** (`ui/popup.lua`). Neovim fits a hover or a diagnostic float inside the window the cursor is in, and a cell's window is as tall as its source: in a cell of one line there is no room and opening fails. `vim.lsp.util.make_floating_popup_options` is wrapped to fit the popup to the screen when the cursor is in a cell. This replaces a function of Neovim's, for want of a setting.
+
+The first version put the cell's own tag-stack entry on the notebook's window, so Ctrl-T showed the cell's buffer there, and a watcher swapped it for the notebook. An entry that names the notebook needs neither.
+
 ### The address a server is given for the notebook
 
 A server is told the notebook is the file it is saved in (`file://…/nb.py`), which ruff needs: under any other address it says nothing. ty is the exception, marked `fileless` in the config, and is given the notebook's `marimo://` name.
@@ -328,12 +343,14 @@ ty still refuses two renames, in a cell as in a file: a module's name where it i
 
 ### Not solved
 
-- A jump from a cell to another document (a definition) is refused: the cell's window has `'winfixbuf'`. A rename reaches only cells that have a buffer. A hover in a cell of one line fails to open. These are next.
 - Cell-private `_` names are local to a cell in marimo and shared in a notebook server, which misses errors marimo would raise.
 - A server that never pushes diagnostics, even told the client cannot pull, shows none. None is known.
 - A server that dies is not started again until the notebook is opened on its servers again.
+- A list of references that names a cell with no buffer (a quickfix list, a picker) is untried.
+- A rename makes a hidden buffer, and a draft, for every cell it touches. They stay, as an opened cell's do.
 - The question put to the kernel waits its turn behind a running cell, and other clients of the host may see it as a scratch run.
 - The same-machine test is by name. Two machines with one name and one path would pass it.
+- A notebook left by a jump and never returned to stays attached until its buffer is wiped.
 - A change of display order alone restarts nothing and reorders nothing unless the dependencies change, which is right, but a host that sends no `parents` gives display order and false errors.
 
 ## Open questions

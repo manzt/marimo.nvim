@@ -425,14 +425,124 @@ return {
     t.eq({ "b", api.nvim_get_current_win() }, { nb.float.id, nb.float.win })
   end,
 
-  ["the editor window shows cells and no other buffer"] = function()
+  ["the editor window shows cells: another buffer put there goes to the notebook's window"] = function()
+    local nb = attach().ui
+    local parent = api.nvim_get_current_win()
+    keys("<CR>")
+    keys("j") -- on to the next cell, which the editor itself may show
+    vim.wait(50, function() return false end, 5)
+    t.eq({ "b", nb.editors.b.buf }, { nb.float.id, api.nvim_win_get_buf(nb.float.win) })
+    -- As a jump to a definition in a file does it: the buffer, then the cursor.
+    local other = api.nvim_create_buf(true, false)
+    api.nvim_buf_set_lines(other, 0, -1, false, { "def f():", "    return 1" })
+    local float = nb.float.win
+    api.nvim_win_set_buf(float, other)
+    api.nvim_win_set_cursor(float, { 2, 4 })
+    vim.wait(1000, function() return nb.float == nil end, 5)
+    t.eq({ nil, false, other, { 2, 4 }, parent }, { nb.float, api.nvim_win_is_valid(float), api.nvim_win_get_buf(parent), api.nvim_win_get_cursor(parent), api.nvim_get_current_win() })
+    -- The notebook has left the screen for a definition. It is not detached, and Ctrl-O comes back
+    -- to it, with the cell open again.
+    vim.wait(100, function() return false end, 5)
+    t.eq({ false, true }, { nb.program.stopped == true, api.nvim_buf_is_valid(nb.buf) })
+    keys("<C-o>")
+    vim.wait(1000, function() return nb.float ~= nil end, 5)
+    t.eq({ nb.buf, "b", nb.editors.b.buf }, { api.nvim_win_get_buf(parent), nb.float and nb.float.id, api.nvim_get_current_buf() })
+  end,
+
+  ["a buffer another window already shows leaves the editor's window all the same"] = function()
+    local nb = attach().ui
+    local other = api.nvim_create_buf(true, false)
+    api.nvim_buf_set_lines(other, 0, -1, false, { "def f():", "    return 1" })
+    vim.cmd("split")
+    local beside = api.nvim_get_current_win()
+    api.nvim_win_set_buf(beside, other) -- shown before the jump
+    vim.cmd("wincmd p")
+    local parent = api.nvim_get_current_win()
+    keys("<CR>")
+    local float = nb.float.win
+    api.nvim_win_set_buf(float, other)
+    vim.wait(1000, function() return nb.float == nil end, 5)
+    t.eq({ nil, other, parent }, { nb.float, api.nvim_win_get_buf(parent), api.nvim_get_current_win() })
+    api.nvim_win_close(beside, true)
+  end,
+
+  ["Ctrl-T comes back from a definition in a file to the cell, where the user was in it"] = function()
+    local nb = attach().ui
+    local parent = api.nvim_get_current_win()
+    keys("j<CR>") -- cell b, three lines
+    api.nvim_win_set_cursor(0, { 2, 4 })
+    local cell, float = api.nvim_get_current_buf(), nb.float.win
+    -- As Neovim's own jump to a definition does it: the tag stack, the buffer, the cursor.
+    local other = api.nvim_create_buf(true, false)
+    api.nvim_buf_set_lines(other, 0, -1, false, { "def f():", "    return 1" })
+    vim.cmd("normal! m'")
+    vim.fn.settagstack(float, { items = { { tagname = "f", from = { cell, 2, 5, 0 } } } }, "t")
+    api.nvim_win_set_buf(float, other)
+    api.nvim_win_set_cursor(float, { 1, 4 })
+    vim.wait(1000, function() return nb.float == nil and api.nvim_win_get_buf(parent) == other end, 5)
+    t.eq({ other, { 1, 4 } }, { api.nvim_win_get_buf(parent), api.nvim_win_get_cursor(parent) })
+    keys("<C-t>")
+    vim.wait(1000, function() return nb.float ~= nil end, 5)
+    t.eq({ nb.buf, "b", cell, { 2, 4 } }, { api.nvim_win_get_buf(parent), nb.float and nb.float.id, api.nvim_get_current_buf(), api.nvim_win_get_cursor(0) })
+  end,
+
+  ["a jump from one cell to another keeps the window, so Ctrl-T comes back"] = function()
+    local nb = attach().ui
+    keys("j<CR>") -- cell b
+    api.nvim_win_set_cursor(0, { 3, 0 })
+    local b, float = api.nvim_get_current_buf(), nb.float.win
+    local made = vim.fn.bufadd(require("marimo.lib.uri").cell(nb.uri, "a"))
+    vim.fn.bufload(made)
+    vim.cmd("normal! m'")
+    vim.fn.settagstack(float, { items = { { tagname = "x", from = { b, 3, 1, 0 } } } }, "t")
+    api.nvim_win_set_buf(float, made)
+    vim.wait(1000, function() return nb.float ~= nil and nb.float.id == "a" end, 5)
+    t.eq({ "a", float }, { nb.float.id, nb.float.win })
+    keys("<C-t>")
+    vim.wait(1000, function() return nb.float ~= nil and nb.float.id == "b" end, 5)
+    t.eq({ "b", b, { 3, 0 } }, { nb.float and nb.float.id, api.nvim_get_current_buf(), api.nvim_win_get_cursor(0) })
+  end,
+
+  ["a jump to a cell that has no buffer opens that cell"] = function()
     local nb = attach().ui
     keys("<CR>")
-    local other = api.nvim_create_buf(true, false)
-    t.eq(false, (pcall(vim.cmd, "buffer " .. other)))
-    t.eq(nb.editors.a.buf, api.nvim_win_get_buf(nb.float.win))
-    keys("j") -- on to the next cell, which the editor itself may show
-    t.eq({ "b", nb.editors.b.buf }, { nb.float.id, api.nvim_win_get_buf(nb.float.win) })
+    -- Neovim makes a buffer for the name it was sent, with nothing in it.
+    local name = require("marimo.lib.uri").cell(nb.uri, "b")
+    local made = vim.fn.bufadd(name)
+    vim.fn.bufload(made)
+    t.eq({ "y = x + 1", "z = y * 2", "y" }, api.nvim_buf_get_lines(made, 0, -1, false), "it is given the cell's text, so the jump has a line to land on")
+    t.eq({ made, "python", "acwrite" }, { nb.editors.b.buf, vim.bo[made].filetype, vim.bo[made].buftype }, "and is the cell's buffer from then on")
+    api.nvim_win_set_buf(nb.float.win, made)
+    api.nvim_win_set_cursor(nb.float.win, { 2, 4 })
+    vim.wait(1000, function() return nb.float ~= nil and nb.float.id == "b" end, 5)
+    t.eq({ "b", made, { 2, 4 } }, { nb.float.id, api.nvim_win_get_buf(nb.float.win), api.nvim_win_get_cursor(nb.float.win) })
+  end,
+
+  ["an edit a language server makes to a cell with no buffer, as a rename does, is a change to that cell"] = function()
+    local program = attach()
+    local nb = program.ui
+    keys("<CR>") -- in cell a; cells b and c have no buffer
+    local cell = require("marimo.lib.uri").cell
+    local function replace(line, from, to, text) return { range = { start = { line = line, character = from }, ["end"] = { line = line, character = to } }, newText = text } end
+    vim.lsp.util.apply_workspace_edit({
+      changes = {
+        [cell(nb.uri, "a")] = { replace(0, 0, 1, "first") },
+        [cell(nb.uri, "b")] = { replace(0, 4, 5, "first") },
+      },
+    }, "utf-16")
+    program:render()
+    t.eq({ "first = 1", "y = first + 1\nz = y * 2\ny" }, { program.model.drafts.a.text, program.model.drafts.b and program.model.drafts.b.text })
+    t.eq("y = first + 1", api.nvim_buf_get_lines(nb.buf, nb.frame.by_id.b.first - 1, nb.frame.by_id.b.first, false)[1], "and shows on the notebook")
+    t.eq("a", nb.float.id, "the user stays where they were")
+  end,
+
+  ["a popup opened in a cell of one line is fitted to the screen, not to the cell"] = function()
+    local nb = attach().ui
+    keys("<CR>") -- cell a: one line
+    t.eq(1, api.nvim_win_get_height(nb.float.win))
+    local _, win = vim.lsp.util.open_floating_preview({ "one", "two", "three" }, "markdown", { border = "rounded" })
+    t.eq(3, api.nvim_win_get_height(win))
+    api.nvim_win_close(win, true)
   end,
 
   ["the notebook is opened on servers started for the kernel's Python, once that is found on this machine"] = function()

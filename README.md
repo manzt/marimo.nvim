@@ -23,7 +23,7 @@ A cell that is waiting for a kernel says so on its top edge. For the rest, add t
 
 What marimo finds wrong with the notebook as a notebook, a name two cells define or cells that depend on each other, shows as diagnostics from `marimo`, in the cell and on the notebook, so `]d`, `[d` and `<C-w>d` work on them.
 
-Cells get the Python language servers you have enabled with `vim.lsp.enable`, where the server takes notebooks (ty, ruff and pyrefly do): hover, completion and diagnostics work in a cell, and a name is known wherever in the notebook it is defined. Each runs as a second client, `ty+notebook`. While the notebook has a kernel running on this machine, ty and pyrefly read packages from the kernel's Python.
+Cells get the Python language servers you have enabled with `vim.lsp.enable`, where the server takes notebooks (ty, ruff and pyrefly do): hover, completion, go to definition and diagnostics work in a cell, and a name is known wherever in the notebook it is defined. Each runs as a second client, `ty+notebook`. While the notebook has a kernel running on this machine, ty and pyrefly read packages from the kernel's Python.
 
 In a notebook, `j`/`k` select a cell, `<CR>` edits it, `<C-CR>` runs it, and `:w` saves. Cells take the keys Vim gives lines: `o`/`O` add one, `dd` deletes, `yy` and `p`/`P` copy, `[e`/`]e` move, and `u` undoes, with counts and Visual selections. Inside a cell you are in an ordinary buffer, and `<Esc>` in Normal mode returns to the notebook. `:MarimoHelp` lists the rest.
 
