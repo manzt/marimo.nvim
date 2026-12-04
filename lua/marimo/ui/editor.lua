@@ -199,25 +199,29 @@ local function touched(nb)
   nb.pause:start(M.pause_ms, 0, vim.schedule_wrap(function() nb.program:dispatch(Msg.paused_editing()) end))
 end
 
---- Create the buffer for a cell.
+--- Create the buffer for a cell, or make the cell's buffer of one Neovim
+--- has just made under the cell's name.
 ---@param nb marimo.ui.Notebook
 ---@param id string
 ---@param code string
+---@param buf? integer A buffer that already has the cell's name.
 ---@return marimo.ui.Editor
-local function create(nb, id, code)
-  local name = ("%s/cell/%s.py"):format(nb.uri, uri.encode(id))
-  -- A draft kept from an earlier attachment still holds this name. It may
-  -- carry unsent work, so move it aside rather than write over it.
-  local kept = uri.buffer(name)
-  if kept then api.nvim_buf_set_name(kept, ("%s.kept-%d"):format(name, kept)) end
-  local buf = api.nvim_create_buf(false, false)
+local function create(nb, id, code, buf)
+  local name = uri.cell(nb.uri, id)
+  if not buf then
+    -- A draft kept from an earlier attachment still holds this name. It may
+    -- carry unsent work, so move it aside rather than write over it.
+    local kept = uri.buffer(name)
+    if kept then api.nvim_buf_set_name(kept, ("%s.kept-%d"):format(name, kept)) end
+    buf = api.nvim_create_buf(false, false)
+  end
   local cell = { buf = buf, applying = false }
   nb.editors[id] = cell
   vim.b[cell.buf].marimo_status = vim.b[nb.buf].marimo_status -- a statusline reads it from whichever buffer is current
   vim.bo[buf].swapfile = false
   vim.bo[buf].buftype = "acwrite"
   vim.bo[buf].bufhidden = "hide"
-  api.nvim_buf_set_name(buf, name)
+  if api.nvim_buf_get_name(buf) ~= name then api.nvim_buf_set_name(buf, name) end
   local undolevels = vim.bo[buf].undolevels
   vim.bo[buf].undolevels = -1 -- loading the source is not an undoable edit
   api.nvim_buf_set_lines(buf, 0, -1, false, text.lines(code))
@@ -261,8 +265,13 @@ local function create(nb, id, code)
   on("BufWinLeave", function() nb:left() end)
   on("BufWipeout", function() nb.editors[id] = nil end)
   require("marimo.ui.keymaps").cell(nb, id, buf)
+  require("marimo.ui.popup").install()
+  require("marimo.ui.lsp").attach(nb, buf)
   return cell
 end
+
+--- Make a buffer Neovim made under a cell's name the cell's own.
+M.adopt = create
 
 --- Show a cell in the editor window, opening the window if needed.
 ---@param nb marimo.ui.Notebook
@@ -291,7 +300,6 @@ local function show(nb, frame, id)
   if float then
     win = float.win
     api.nvim_win_set_config(win, config) -- resize first, so the buffer arrives in a window that fits it
-    vim.wo[win].winfixbuf = false
     api.nvim_win_set_buf(win, cell.buf)
     float.id, float.geometry = id, config
   else
@@ -308,9 +316,8 @@ local function show(nb, frame, id)
   vim.wo[win].scrolloff = 0
   vim.wo[win].wrap = false
   vim.wo[win].signcolumn = "no"
-  -- `:bnext`, `:edit` and Ctrl-^ would put some other buffer in the frame of
-  -- a cell, where none of the cell's keys work.
-  vim.wo[win].winfixbuf = true
+  -- Not 'winfixbuf': it would refuse a jump to a definition outright. A
+  -- buffer that lands in the frame is moved to where it belongs (`ui/jumps.lua`).
   local cursor = cell.cursor or { math.min(#span.lines, math.max(1, row - span.first + 1)), 0 }
   cursor[1] = math.min(cursor[1], api.nvim_buf_line_count(cell.buf))
   api.nvim_win_set_cursor(win, cursor)

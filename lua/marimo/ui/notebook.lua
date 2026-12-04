@@ -9,6 +9,8 @@ local Msg = require("marimo.app.msg")
 local diagnostics = require("marimo.ui.diagnostics")
 local editor = require("marimo.ui.editor")
 local images = require("marimo.ui.images")
+local jumps = require("marimo.ui.jumps")
+local lsp = require("marimo.ui.lsp")
 local keymaps = require("marimo.ui.keymaps")
 local text = require("marimo.lib.text")
 local uri = require("marimo.lib.uri")
@@ -74,7 +76,9 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 ---@field pause? uv.uv_timer_t Fires when the user stops editing for a moment.
 ---@field anchors table<string, integer> The extmark on each cell's first source row.
 ---@field editors table<string, marimo.ui.Editor> Cell buffers, by cell id.
----@field diagnosed table<integer, vim.Diagnostic[]> marimo's diagnostics as last set on each buffer, to set only what changes.
+---@field served? marimo.ui.Served The notebook as its language servers have it.
+---@field away? marimo.ui.Away A jump out of a cell took the notebook from its window. It stays attached until it is shown again.
+---@field diagnosed table<integer, table<integer, vim.Diagnostic.Set[]>> Diagnostics as last set, by namespace and buffer, to set only what changes.
 ---@field float? marimo.ui.Float The open cell editor.
 ---@field stale table<string, true> The cells whose frame says they need a run.
 ---@field stale_since table<string, integer> When each cell that will soon say so began to need one, in milliseconds.
@@ -436,6 +440,7 @@ end
 function Notebook:left()
   vim.schedule(function()
     if self.program.stopped or not api.nvim_buf_is_valid(self.buf) or #vim.fn.win_findbuf(self.buf) > 0 then return end
+    if self.away then return end -- a jump took it from its window, and the user is expected back
     for _, cell in pairs(self.editors) do
       if api.nvim_buf_is_valid(cell.buf) and #vim.fn.win_findbuf(cell.buf) > 0 then return end
     end
@@ -466,6 +471,7 @@ function Notebook:draw(frame)
   self:decorate(frame)
   editor.draw(self, frame)
   diagnostics.draw(self, frame)
+  lsp.draw(self, frame)
   api.nvim__redraw({ buf = self.buf, valid = false })
   vim.bo[self.buf].modified = frame.modified
   self:report(frame.status)
@@ -532,7 +538,7 @@ end
 ---@return marimo.ui.Notebook
 function M.create(program)
   local book = program.model.book
-  local name = ("marimo://%s/%s"):format(uri.encode(book.host.key), uri.encode(book.id))
+  local name = uri.notebook(book.host.key, book.id)
   -- Wiping the only buffer leaves it in place, emptied but still named. Take
   -- such a leftover over rather than fail on its name.
   local buf = uri.buffer(name .. "/notebook") or api.nvim_create_buf(true, true)
@@ -573,6 +579,9 @@ function M.create(program)
   on("WinScrolled", function() editor.position(self) end)
   api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = function() program:schedule_render() end })
   on("BufWinLeave", function() self:left() end)
+  on("BufWinEnter", function() jumps.returned(self) end)
+  api.nvim_create_autocmd("BufWinEnter", { group = group, callback = function(args) jumps.entered(self, args.buf) end })
+  api.nvim_create_autocmd("BufReadCmd", { group = group, pattern = "marimo://*/cell/*", callback = function(args) jumps.adopt(self, args.buf) end })
   on("BufWipeout", function()
     -- First, and whatever else fails: Neovim refuses some of the tidying
     -- below while it is wiping a buffer, and the session must not outlive
@@ -581,6 +590,7 @@ function M.create(program)
     pcall(self.report, self, nil)
     if self.pause and not self.pause:is_closing() then self.pause:close() end
     pcall(images.clear, self)
+    pcall(lsp.close, self)
     pcall(editor.close, self)
     for _, cell in pairs(self.editors) do
       if api.nvim_buf_is_valid(cell.buf) and not vim.bo[cell.buf].modified then

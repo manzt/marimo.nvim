@@ -145,6 +145,14 @@ end
 
 function run.detach(program) program.ui:close() end
 
+function run.locate(program, cmd)
+  -- One system call, made here and now. Asked for through libuv's thread
+  -- pool it would wait behind whatever else is there, a slow name lookup
+  -- included.
+  local found = vim.uv.fs_stat(cmd.path) ~= nil
+  vim.schedule(function() program:dispatch(cmd.reply(vim.uv.os_gethostname(), found)) end)
+end
+
 ---@param program marimo.Program
 ---@param cmd marimo.Cmd
 function M.run(program, cmd) run[cmd.type](program, cmd) end

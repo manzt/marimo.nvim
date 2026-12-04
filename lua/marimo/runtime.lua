@@ -102,6 +102,7 @@ end
 
 ---@class marimo.ProgramOpts
 ---@field live_edit boolean
+---@field language_servers boolean
 ---@field decisions table<string, string>
 ---@field host_job? integer
 ---@field on_stop fun()
@@ -112,6 +113,7 @@ end
 function M.start(book, opts)
   local model, cmds = app.init(book, {
     live_edit = opts.live_edit,
+    language_servers = opts.language_servers,
     owns_host = opts.host_job ~= nil,
     decisions = opts.decisions,
     session = ("nvim-%x-%x"):format(vim.uv.hrtime(), math.random(0, 0xffffff)),
