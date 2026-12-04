@@ -22,20 +22,27 @@ M.size = { width = 0.8, height = 0.8, max_width = 100 }
 --- percent. 100 leaves the editor as it is.
 M.backdrop = 60
 
---- The help: what each key does, named first as mason's help names it.
-M.help = {
-  { "Toggle help", "?" },
-  { "Toggle notebook details", "<CR>" },
-  { "Edit notebook", "e" },
-  { "Start kernel", "s" },
-  { "Stop kernel", "X" },
-  { "Restart kernel", "R" },
-  { "Apply host filter", "<C-f>" },
-  { "Clear host filter", "<Esc>" },
-  { "Stop host, on the filter's line", "X" },
-  { "Look for hosts again", "r" },
-  { "Close window", "q" },
-  { "Close window", "<Esc>" },
+-- Preferred picker bindings. A row hint uses the same key as the action.
+local shortcuts = {
+  help = { key = "?", desc = "Toggle help" },
+  details = { key = "<CR>", desc = "Toggle notebook details" },
+  edit = { key = "e", desc = "Edit notebook" },
+  start = { key = "s", desc = "Start kernel" },
+  stop = { key = "X", desc = "Stop kernel or host" },
+  restart = { key = "R", desc = "Restart kernel" },
+  filter = { key = "<C-f>", desc = "Apply host filter" },
+  escape = { key = "<Esc>", desc = "Clear host filter or close window" },
+  refresh = { key = "r", desc = "Look for hosts again" },
+  close = { key = "q", desc = "Close window" },
+}
+
+-- In display order. Stop and Escape each have a second meaning in context.
+local help = {
+  shortcuts.help, shortcuts.details, shortcuts.edit, shortcuts.start,
+  { key = shortcuts.stop.key, desc = "Stop kernel" }, shortcuts.restart, shortcuts.filter,
+  { key = shortcuts.escape.key, desc = "Clear host filter" },
+  { key = shortcuts.stop.key, desc = "Stop host, on the filter's line" },
+  shortcuts.refresh, shortcuts.close, { key = shortcuts.escape.key, desc = shortcuts.close.desc },
 }
 
 ---@class marimo.ui.PickerRow
@@ -192,7 +199,7 @@ local function render(menu)
   local function gap() lines[#lines + 1] = "" end
   menu.rows = {}
   -- The title, in the middle, with the one key worth knowing before the rest.
-  local title, hint = " marimo ", menu.help and "  press ? for the notebooks" or "  press ? for help"
+  local title, hint = " marimo ", ("  press %s for %s"):format(shortcuts.help.key, menu.help and "the notebooks" or "help")
   gap()
   put(math.max(0, math.floor((width - #title - #hint) / 2)), { { title, menu.help and "MarimoPickerTitleHelp" or "MarimoPickerTitle" }, { hint, "MarimoPickerDim" } })
   gap()
@@ -200,12 +207,12 @@ local function render(menu)
   if menu.help then
     -- A table, as in mason: what a key does, quietly, then the key.
     local wide = 0
-    for _, entry in ipairs(M.help) do
-      wide = math.max(wide, #entry[1])
+    for _, entry in ipairs(help) do
+      wide = math.max(wide, #entry.desc)
     end
     put(GRID.heading, { { "Keyboard shortcuts", "MarimoPickerBold" } })
-    for _, entry in ipairs(M.help) do
-      put(GRID.heading, { { entry[1] .. (" "):rep(wide - #entry[1] + GRID.gutter), "MarimoPickerDim" }, { entry[2], "MarimoPickerKey" } })
+    for _, entry in ipairs(help) do
+      put(GRID.heading, { { entry.desc .. (" "):rep(wide - #entry.desc + GRID.gutter), "MarimoPickerDim" }, { entry.key, "MarimoPickerKey" } })
     end
     gap()
     put(GRID.heading, { { "Markers", "MarimoPickerBold" } })
@@ -248,12 +255,12 @@ local function render(menu)
       put(GRID.heading, {
         { "Host Filter: ", "MarimoPickerBold" },
         { named[only.key], "MarimoPickerKey" },
-        { " press <Esc> to clear, X to stop the host", "MarimoPickerDim" },
+        { (" press %s to clear, %s to stop the host"):format(shortcuts.escape.key, shortcuts.stop.key), "MarimoPickerDim" },
       })
       menu.rows[#lines] = { kind = "host", key = "host/" .. only.key, host = only, col = GRID.heading }
       asked("host/" .. only.key, GRID.heading)
     else
-      put(GRID.heading, { { "Host Filter:", "MarimoPickerBold" }, { " press <C-f> to apply filter", "MarimoPickerDim" } })
+      put(GRID.heading, { { "Host Filter:", "MarimoPickerBold" }, { (" press %s to apply filter"):format(shortcuts.filter.key), "MarimoPickerDim" } })
     end
     gap()
 
@@ -289,10 +296,10 @@ local function render(menu)
         for _, fact in ipairs(known) do
           put(name_at, { { fact[1] .. out(name_at + #fact[1], second), "MarimoPickerDim" }, { fact[2], fact[3] or "MarimoPickerBold" } })
         end
-        local keys = live(book) and { { "e", "edit" }, { "X", "stop" }, { "R", "restart" } } or { { "e", "edit" }, { "s", "start" } }
+        local actions = live(book) and { "edit", "stop", "restart" } or { "edit", "start" }
         local hints = {}
-        for index, key in ipairs(keys) do
-          vim.list_extend(hints, { { key[1], "MarimoPickerKey" }, { " " .. key[2] .. (index < #keys and (" "):rep(GRID.gutter) or ""), "MarimoPickerDim" } })
+        for index, action in ipairs(actions) do
+          vim.list_extend(hints, { { shortcuts[action].key, "MarimoPickerKey" }, { " " .. action .. (index < #actions and (" "):rep(GRID.gutter) or ""), "MarimoPickerDim" } })
         end
         put(name_at, hints)
       end
@@ -469,7 +476,7 @@ local function stop(menu)
       render(menu)
     end)
   end
-  if not row.book or not live(row.book) then return effects.notify("X stops a kernel that is running; <C-f> then X stops a host") end
+  if not row.book or not live(row.book) then return effects.notify(("%s stops a running kernel. %s then %s stops a host."):format(shortcuts.stop.key, shortcuts.filter.key, shortcuts.stop.key)) end
   if confirmed(menu, row, "Stop this kernel? What it holds in memory will be lost.", "stop") then
     kernel(menu, row, "runtime.stop")
   end
@@ -480,7 +487,7 @@ end
 local function start(menu)
   local row = current(menu)
   if not row or not row.book then return end
-  if live(row.book) then return effects.notify(row.book.path .. " is running; R restarts it") end
+  if live(row.book) then return effects.notify(row.book.path .. (" is running. %s restarts it."):format(shortcuts.restart.key)) end
   local decisions = config.options.decisions
   kernel(menu, row, "runtime.start", next(decisions) and { decisions = decisions } or vim.empty_dict())
 end
@@ -490,7 +497,7 @@ end
 local function restart(menu)
   local row = current(menu)
   if not row or not row.book then return end
-  if not live(row.book) then return effects.notify(row.book.path .. " is not running; s starts it") end
+  if not live(row.book) then return effects.notify(row.book.path .. (" is not running. %s starts it."):format(shortcuts.start.key)) end
   if confirmed(menu, row, "Restart this kernel? What it holds in memory will be lost.", "restart") then
     kernel(menu, row, "runtime.restart")
   end
@@ -527,24 +534,26 @@ function M.open()
   vim.wo[menu.win].cursorline = true
   vim.wo[menu.win].wrap = false
 
-  local function map(key, action) vim.keymap.set("n", key, action, { buffer = buf, nowait = true }) end
-  map("<CR>", function() toggle(menu) end)
-  map("e", function() edit(menu) end)
-  map("<C-f>", function() filter(menu) end)
-  map("X", function() stop(menu) end)
-  map("s", function() start(menu) end)
-  map("R", function() restart(menu) end)
-  map("r", function()
+  local function bind(shortcut, action, alias)
+    vim.keymap.set("n", alias or shortcut.key, function() action(menu) end, { buffer = buf, nowait = true, desc = shortcut.desc })
+  end
+  bind(shortcuts.details, toggle)
+  bind(shortcuts.edit, edit)
+  bind(shortcuts.filter, filter)
+  bind(shortcuts.stop, stop)
+  bind(shortcuts.start, start)
+  bind(shortcuts.restart, restart)
+  bind(shortcuts.refresh, function()
     if menu.watch then menu.watch.refresh() end
   end)
-  for _, key in ipairs({ "?", "g?" }) do
-    map(key, function()
-      menu.help = not menu.help
-      render(menu)
-    end)
+  local function toggle_help()
+    menu.help = not menu.help
+    render(menu)
   end
-  map("q", function() close(menu) end)
-  map("<Esc>", function() -- out of the filter first, as in mason, then out of the menu
+  bind(shortcuts.help, toggle_help)
+  bind(shortcuts.help, toggle_help, "g?")
+  bind(shortcuts.close, close)
+  bind(shortcuts.escape, function() -- out of the filter first, then out of the menu
     if not menu.filter then return close(menu) end
     menu.filter = nil
     render(menu)
@@ -563,6 +572,7 @@ function M.open()
     end
     go(at[math.max(1, math.min(#at, index + count))])
   end
+  local function map(key, action) vim.keymap.set("n", key, action, { buffer = buf, nowait = true }) end
   for _, key in ipairs({ "j", "<Down>", "<C-n>" }) do
     map(key, function() step(vim.v.count1) end)
   end
