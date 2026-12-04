@@ -411,21 +411,16 @@ return {
     local program = attach()
     local nb = program.ui
     local host = t.host(program, client, { "a", "b", "c" })
-    local function settle() vim.wait(200, function() return false end, 10) program:render() end
     keys("j") -- cell b
     keys("dd")
-    settle()
     t.eq({ "a", "c" }, host.order)
     t.eq("y = x + 1\nz = y * 2\ny\n", vim.fn.getreg('"'), "its source is in the register, as with a line")
     keys("u")
-    settle()
     t.eq({ "a", "b", "c" }, host.order)
     t.eq({ "y = x + 1", "z = y * 2", "y" }, nb.frame.by_id.b.lines)
     keys("<C-r>")
-    settle()
     t.eq({ "a", "c" }, host.order)
     keys("P")
-    settle()
     t.eq({ 3, { "y = x + 1", "z = y * 2", "y" } }, { #host.order, nb.frame.by_id[host.order[2]].lines })
   end,
 
@@ -433,31 +428,47 @@ return {
     local program = attach()
     local nb = program.ui
     local host = t.host(program, client, { "a", "b", "c" })
-    local function settle() vim.wait(200, function() return false end, 10) program:render() end
     keys("2yy")
     keys("G")
     keys("k") -- the last cell
     keys("p")
-    settle()
     t.eq(5, #host.order)
     t.eq({ { "x = 1" }, { "y = x + 1", "z = y * 2", "y" } }, { nb.frame.by_id[host.order[4]].lines, nb.frame.by_id[host.order[5]].lines })
     keys("gg")
-    keys("Vjjjjd") -- from cell a down into cell b
-    settle()
+    keys("Vjd") -- delete cells a and b
     t.eq(3, #host.order)
     t.eq("c", host.order[1])
     keys("u")
-    settle()
     t.eq({ "a", "b", "c" }, vim.list_slice(host.order, 1, 3))
     keys("gg")
     keys("2]e")
-    settle()
     t.eq({ "b", "c", "a" }, vim.list_slice(host.order, 1, 3))
-    keys("yiw") -- any other text in the register
+    vim.cmd.MarimoUp()
+    t.eq({ "b", "a", "c" }, vim.list_slice(host.order, 1, 3))
     vim.fn.setreg('"', "import os")
     keys("p")
-    settle()
-    t.eq({ "import os" }, nb.frame.by_id[host.order[4]].lines, "is pasted as one cell")
+    t.eq({ "import os" }, nb.frame.by_id[host.order[3]].lines, "is pasted as one cell")
+  end,
+
+  ["linewise selections cover whole cells even when crossing the anchor"] = function()
+    local nb = attach().ui
+    local a, b, c = unpack(nb.frame.spans)
+    local function select(input, anchor, cursor)
+      keys(input)
+      t.eq({ "V", anchor, cursor }, { vim.fn.mode(), vim.fn.line("v"), vim.fn.line(".") })
+    end
+    api.nvim_win_set_cursor(0, { b.first + 1, 0 })
+    select("V", b.bottom, b.header)
+    select("9j", b.header, c.bottom)
+    select("2k", b.bottom, a.header)
+    select("j", b.bottom, b.header)
+    keys("y")
+    t.eq("y = x + 1\nz = y * 2\ny\n", vim.fn.getreg('"'))
+    keys("ggVj<Esc>")
+    t.eq(b.header, vim.fn.line("."))
+    select("gv", a.header, b.bottom)
+    keys("y<CR>")
+    t.eq({ "b", 1 }, { nb.float.id, vim.fn.line(".") })
   end,
 
   ["leaving the editor with a window command closes it, and Enter opens it again"] = function()

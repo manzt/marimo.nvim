@@ -25,7 +25,7 @@ What marimo finds wrong with the notebook as a notebook, a name two cells define
 
 Cells get the Python language servers you have enabled with `vim.lsp.enable`, where the server takes notebooks (ty, ruff and pyrefly do): hover, completion, go to definition and diagnostics work in a cell, and a name is known wherever in the notebook it is defined. Each runs as a second client, `ty+notebook`. While the notebook has a kernel running on this machine, ty and pyrefly read packages from the kernel's Python.
 
-In a notebook, `j`/`k` select a cell, `<CR>` edits it, `<C-CR>` runs it, and `:w` saves. Cells take the keys Vim gives lines: `o`/`O` add one, `dd` deletes, `yy` and `p`/`P` copy, `[e`/`]e` move, and `u` undoes, with counts and Visual selections. Inside a cell you are in an ordinary buffer, and `<Esc>` in Normal mode returns to the notebook. `:MarimoHelp` lists the rest.
+In the notebook overview, `j`/`k` select a cell, `<CR>` edits it, `<C-CR>` runs it, and `:w` saves. `o`/`O` add a cell, `dd` deletes, `yy` yanks, `p`/`P` paste, `[e`/`]e` move, and `u` undoes. `V` selects the whole cell. Use `j` or `k` to extend the selection, then `y` to yank or `d` to delete. For example, `V2jy` yanks three cells. Inside a cell you are in an ordinary buffer, and `<Esc>` in Normal mode returns to the notebook. `:MarimoHelp` lists the rest.
 
 ## Configure
 

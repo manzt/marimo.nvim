@@ -90,16 +90,17 @@ Notebook.__index = Notebook
 ---@type table<integer, marimo.ui.Notebook>
 local by_buf = setmetatable({}, { __mode = "v" })
 
---- The cell whose rows include `row`.
+--- The cell whose rows include `row`, and its position in notebook order.
 ---@param row integer
 ---@return marimo.Span?
+---@return integer?
 function Notebook:at(row)
   local spans = self.frame and self.frame.spans or {}
-  for _, span in ipairs(spans) do
-    if row >= span.header and row <= span.last then return span end
+  for index, span in ipairs(spans) do
+    if row >= span.header and row <= span.last then return span, index end
   end
   local last = spans[#spans]
-  if last and row == last.last + 1 then return last end
+  if last and row == last.last + 1 then return last, #spans end
 end
 
 --- A window showing the notebook: the current one if it does, else any.
@@ -448,16 +449,13 @@ function Notebook:left()
   end)
 end
 
---- Wait for a change the user just made to the notebook's cells to be on
---- screen. Like `:write`, a key that changes cells must not return before
---- the host has answered, or the keys typed after it would act on the
---- notebook as it was.
----@return boolean landed
-function Notebook:landed()
+--- Apply a cell edit and show the result before the next key acts on it.
+---@param msg marimo.Msg
+function Notebook:edit_cells(msg)
   local program = self.program
-  local landed = vim.wait(M.await_ms, function() return not program:restructuring() end, 5)
+  program:dispatch(msg)
+  vim.wait(M.await_ms, function() return not program:restructuring() end, 5)
   program:render()
-  return landed
 end
 
 --- Make the buffer, its marks, and the cell editor match a frame.
@@ -576,6 +574,15 @@ function M.create(program)
     if self.float and api.nvim_get_current_win() ~= self.float.win then editor.close(self) end
   end)
   on("CursorMoved", function() self:reselect() end)
+  on("ModeChanged", function(event)
+    if event.match ~= "V:n" then return end
+    local row = vim.fn.line(".")
+    local span = self:at(row)
+    -- A forward selection ends on the bottom edge (the gap when folded).
+    if span and (row == span.bottom or row == span.last) then
+      api.nvim_win_set_cursor(0, { span.header, 0 })
+    end
+  end)
   on("WinScrolled", function() editor.position(self) end)
   api.nvim_create_autocmd({ "WinResized", "VimResized" }, { group = group, callback = function() program:schedule_render() end })
   on("BufWinLeave", function() self:left() end)
