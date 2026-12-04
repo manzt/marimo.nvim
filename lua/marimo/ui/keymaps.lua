@@ -110,15 +110,13 @@ function M.notebook(nb)
   local function below_last_output() vim.cmd("normal! Gzb") end
   for key, delta in pairs({ j = 1, k = -1, ["]c"] = 1, ["[c"] = -1 }) do
     map(key, function()
-      local spans = nb.frame and nb.frame.spans or {}
-      local at_end = vim.fn.line(".") == vim.fn.line("$")
-      if #spans == 0 or (at_end and delta > 0) then return end
-      local index = #spans + 1
-      if not at_end then
-        local id = current()
-        for i, span in ipairs(spans) do
-          if span.id == id then index = i end
-        end
+      local row = vim.fn.line(".")
+      local _, index = nb:at(row)
+      if not index then return end
+      local spans = nb.frame.spans
+      if row == vim.fn.line("$") then
+        if delta > 0 then return end
+        index = #spans + 1
       end
       local target = index + delta * vim.v.count1
       if key == "j" and target > #spans then return below_last_output() end
@@ -136,25 +134,50 @@ function M.notebook(nb)
     nb:select(spans[math.min(vim.v.count, #spans)].id, api.nvim_get_current_win())
   end, "Go below the last output, or select the counted cell")
 
+  -- Keep Vim's actual linewise selection on the two outer cell edges.
+  local function select_cells(delta)
+    local anchor_row = vim.fn.line("v")
+    local anchor = nb:at(anchor_row)
+    local _, index = nb:at(vim.fn.line("."))
+    if not anchor or not index then return end
+    local spans = nb.frame.spans
+    local target = spans[math.max(1, math.min(#spans, index + delta))]
+    -- For a single cell keep the cursor on its header, even if it fills the window.
+    local forward = target.header > anchor.header
+    local start = forward and anchor.header or anchor.bottom
+    if anchor_row ~= start then
+      api.nvim_win_set_cursor(0, { start, 0 })
+      vim.cmd("normal! o") -- leave the anchor on this edge
+    end
+    api.nvim_win_set_cursor(0, { forward and target.bottom or target.header, 0 })
+  end
+  map("V", function()
+    local delta = vim.v.count1 - 1
+    vim.cmd("normal! V")
+    select_cells(delta)
+  end, "Select whole cells")
+  for key, step in pairs({ j = 1, k = -1 }) do
+    vim.keymap.set("x", key, function()
+      if vim.fn.mode() == "V" then return select_cells(step * vim.v.count1) end
+      vim.cmd("normal! " .. vim.v.count1 .. key)
+    end, { buffer = buf, desc = "marimo: Extend a linewise selection by cells" })
+  end
+
   --- The ids of `count` cells from the current one down.
   local function counted(count)
-    local spans, ids = nb.frame and nb.frame.spans or {}, {}
-    local from = current()
-    for index, span in ipairs(spans) do
-      if span.id == from then
-        for i = index, math.min(#spans, index + count - 1) do
-          ids[#ids + 1] = spans[i].id
-        end
-      end
+    local ids = {}
+    local _, index = nb:at(vim.fn.line("."))
+    if index then
+      local spans = nb.frame.spans
+      for i = index, math.min(#spans, index + count - 1) do ids[#ids + 1] = spans[i].id end
     end
     return ids
   end
 
   --- The ids of the cells a Visual selection touches. Ends Visual mode.
   local function selected()
-    local first, last = vim.fn.line("v"), vim.fn.line(".")
-    if first > last then first, last = last, first end
     vim.cmd("normal! \27")
+    local first, last = vim.fn.line("'<"), vim.fn.line("'>")
     local ids = {}
     for _, span in ipairs(nb.frame and nb.frame.spans or {}) do
       if span.header <= last and span.bottom >= first then ids[#ids + 1] = span.id end
