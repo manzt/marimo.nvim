@@ -201,7 +201,7 @@ return {
     assert(restored, "the image returns with the other popup still open")
   end,
 
-  ["images are sent again when focus returns, since the terminal may have dropped them"] = function()
+  ["editing in a second tab keeps the image in place, and terminal focus restores it"] = function()
     local images = require("marimo.ui.images")
     local real, log = images.terminal, {}
     images.terminal = {
@@ -211,14 +211,23 @@ return {
     }
     images.supported = true
     local program = attach()
+    vim.cmd("tab split")
     program:dispatch(Msg.received_events(t.result("a", "x = 1", { mimetype = "image/png", data = t.png(640, 480) })))
     program:render()
     images.sync(program.ui)
+    t.eq({ "transmit", "place" }, log)
+    log = {}
+    keys("<CR>")
+    images.sync(program.ui)
+    keys("<Esc>")
+    images.sync(program.ui)
+    local editor_changes = log
     log = {}
     api.nvim_exec_autocmds("FocusGained", {})
     vim.wait(100, function() return #log >= 3 end)
-    t.eq({ "delete", "transmit", "place" }, log)
     images.terminal, images.supported = real, false
+    t.eq({}, editor_changes, "entering and leaving the editor keeps the same image placement")
+    t.eq({ "delete", "transmit", "place" }, log)
   end,
 
   ["without image support the cell says an image is there"] = function()
