@@ -263,8 +263,10 @@ return {
     s.done()
   end,
 
-  ["a crashed server reopens its notebooks and reattaches the unsaved cell buffer"] = function()
+  ["native restart reopens shared notebooks and keeps the hidden editor attached"] = function()
     local s = server({ notebookDocumentSync = takes_notebooks })
+    local initialized = {}
+    vim.lsp.config(s.name, { on_init = function(client) initialized[#initialized + 1] = client.id end })
     local peer = server({ notebookDocumentSync = takes_notebooks })
     vim.lsp.config(peer.name, { filetypes = { s.filetype } })
     local book = s.open(notebook({ cell("a", "saved") }))
@@ -276,12 +278,13 @@ return {
     local buf = buffer("a", "draft", s.filetype)
     book:attach(buf, false)
     s.wait("notebookDocument/didChange")
-    s.die()
+    vim.cmd("lsp restart " .. s.client().name)
 
     local reopened = { s.wait("notebookDocument/didOpen", 3), s.wait("notebookDocument/didOpen", 4) }
     t.eq({ book.notebook.uri, other.uri }, vim.tbl_map(function(msg) return msg.notebookDocument.uri end, reopened))
     local edit = s.wait("notebookDocument/didChange", 2).change.cells.textContent[1]
     t.eq({ "draft\n", vim.lsp.util.buf_versions[buf] }, { edit.changes[1].text, edit.document.version })
+    t.eq(2, #initialized, "the user’s on_init runs for each client")
     t.eq({ 2, 1, 2 }, { s.starts, peer.starts, #peer.sent("notebookDocument/didOpen") })
     s.push("a", "about the draft")
     settle()
@@ -292,7 +295,8 @@ return {
 
     s.die()
     settle()
-    t.eq(2, s.starts, "a failing replacement does not cause a restart loop")
+    t.eq(2, s.starts, "a crash leaves the client stopped")
+    t.eq(nil, s.client())
     api.nvim_buf_delete(buf, { force = true })
     s.done()
     peer.done()
@@ -315,7 +319,7 @@ return {
     local s = server({ notebookDocumentSync = takes_notebooks })
     s.open(notebook({ cell("a", "x") }))
     s.wait("notebookDocument/didOpen")
-    s.client():stop(true)
+    vim.cmd("lsp stop " .. s.client().name)
     settle()
     t.eq(1, s.starts)
     t.eq(nil, s.client())
