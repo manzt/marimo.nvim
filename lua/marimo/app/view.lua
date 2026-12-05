@@ -38,7 +38,7 @@ local M = {}
 ---@field output marimo.Chunk[][] Rows shown under the cell.
 ---@field editable boolean The cell can be opened for editing.
 ---@field input? marimo.protocol.Input A prompt the running code is waiting on.
----@field diagnostics marimo.Diagnostic[] What the host's analysis found wrong with the cell.
+---@field diagnostics marimo.Diagnostic[] Findings from the host's analysis and the cell's execution.
 ---@field served table<string, marimo.Diagnostic[]> What each language server finds wrong with it, by server.
 ---@field waiting? string Why the cell has not started, when it was asked to run and the host has not taken the run yet.
 ---@field image? { png: string, rows: integer, width: integer, height: integer } A PNG to draw under the text rows: the rows to give it, and its size in pixels.
@@ -146,15 +146,16 @@ local function served(model, id, source)
   return out
 end
 
---- What the host's analysis found wrong with a cell. A finding names the
+--- What the host found while analyzing or running a cell. A finding names the
 --- other cells it involves, and those are added to its message, each as
 --- the user can find it: by where it is in the notebook.
 ---@param model marimo.Model
 ---@param id string
 ---@param source string[]
 ---@param numbers table<string, integer> Each cell's place in the notebook.
+---@param result marimo.CellResult
 ---@return marimo.Diagnostic[]
-local function diagnose(model, id, source, numbers)
+local function diagnose(model, id, source, numbers, result)
   local found = model.analysis and model.analysis.cells[id]
   local out = {}
   --- The host writes a cell's id into what it says of a cell a finding
@@ -167,13 +168,15 @@ local function diagnose(model, id, source, numbers)
       return word == id and "this cell" or ("cell " .. numbers[word])
     end))
   end
-  for _, item in ipairs(found and found.diagnostics or {}) do
+  ---@param item marimo.protocol.CellDiagnostic|marimo.protocol.Error
+  ---@param message string
+  local function add(item, message)
     local lnum, col, end_lnum, end_col = 0, 0, 0, 0 -- a finding about the whole cell sits at its start
     if item.range then
       lnum, col = locate(source, item.range.start)
       end_lnum, end_col = locate(source, item.range["end"])
     end
-    local lines = { item.message }
+    local lines = { message }
     for _, other in ipairs(item.related or {}) do
       -- A finding lists itself among the cells it involves; that one is not said twice.
       local itself = other.cell_id == id and item.range ~= nil and vim.deep_equal(other.range, item.range)
@@ -189,10 +192,17 @@ local function diagnose(model, id, source, numbers)
       end_col = end_col,
       severity = item.severity,
       message = table.concat(lines, "\n"),
-      source = item.source,
+      source = item.source or "marimo",
       code = item.kind,
     }
   end
+  local failure = result.failure
+  for _, item in ipairs(found and found.diagnostics or {}) do
+    add(item, item.message)
+    -- A graph error can also end an execution. Analysis has the definition ranges.
+    if failure and item.kind == failure.kind and item.source == (failure.source or "marimo") and item.message == failure.message then failure = nil end
+  end
+  if failure then add(failure, result.error or failure.message) end
   return out
 end
 
@@ -350,7 +360,7 @@ function M.view(model, env)
     frame.cells[id] = {
       sign = waiting[id] and state ~= "conflict" and signs.queued or signs[state],
       waiting = waiting[id] and (progress(model) or "waiting for kernel"):lower() or nil,
-      diagnostics = diagnose(model, id, source, numbers),
+      diagnostics = diagnose(model, id, source, numbers, result),
       served = served(model, id, source),
       -- A disabled cell does not run when its inputs change.
       needs_run = reason ~= nil and not (cell.config.disabled and reason == "inputs changed"),

@@ -15,6 +15,7 @@ local M = {}
 ---@field media? marimo.protocol.Media
 ---@field console marimo.protocol.Console[] In the order written.
 ---@field error? string
+---@field failure? marimo.protocol.Error The error reported by the execution whose output is shown.
 ---@field input? marimo.protocol.Input A prompt the running code is waiting on.
 
 local function later(a, b) return (a.created_at or "") > (b.created_at or "") end
@@ -158,6 +159,7 @@ function M.index(records, retained)
       media = shown and output[shown.id] and output[shown.id].media or nil,
       console = logs,
       error = failure and ((failure.name and failure.name .. ": " or "") .. failure.message) or outcome.message,
+      failure = failure,
       input = running and prompts[running.id] or nil,
     }
   end

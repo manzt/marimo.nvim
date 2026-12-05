@@ -422,6 +422,27 @@ return {
     t.eq({ true, {}, {} }, { api.nvim_buf_is_valid(cell), shown(cell), shown(nb.buf) })
   end,
 
+  ["a failed run publishes a diagnostic until the next successful run"] = function()
+    local program = attach()
+    local events = t.result("a", "x = 1", { mimetype = "text/plain", data = "" })
+    local succeeded = vim.deepcopy(events[2])
+    local range = { start = { line = 0, character = 4 }, ["end"] = { line = 0, character = 5 } }
+    local failure = { kind = "exception", name = "ValueError", message = "bad value", severity = "error", source = "marimo", range = range }
+    failure.traceback = { mimetype = "text/plain", data = "Traceback (most recent call last):\n  File demo.py, line 1" }
+    events[2].data.execution.state.outcome = { kind = "failed", error = failure }
+    program:dispatch(Msg.received_events(events))
+    program:render()
+    local list = vim.diagnostic.get(program.ui.buf)
+    t.eq(1, #list)
+    t.eq({ "ValueError: bad value", 1, 4, 5 }, { list[1].message, list[1].lnum, list[1].col, list[1].end_col })
+    local output = require("marimo.app.update").update(program.model, Msg.invoked_output("a"))[1]
+    assert(output.text:find(failure.traceback.data, 1, true), output.text)
+
+    program:dispatch(Msg.received_events({ succeeded }))
+    program:render()
+    t.eq({}, vim.diagnostic.get(program.ui.buf))
+  end,
+
   ["a stale cell's frame takes the stale colour, fainter when unfocused, once that has lasted"] = function()
     local notebook = require("marimo.ui.notebook")
     local delay = notebook.stale_delay_ms
