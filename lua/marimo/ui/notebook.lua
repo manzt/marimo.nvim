@@ -179,6 +179,8 @@ function Notebook:fold(win)
   wo.signcolumn = "yes:1"
   wo.wrap = false
   wo.scrolloff = 0
+  -- Keep the cursor inside the fixed frame when a long line scrolls sideways.
+  wo.sidescrolloff = math.max(2, wo.sidescrolloff < 0 and vim.go.sidescrolloff or wo.sidescrolloff)
 end
 
 ---@param a marimo.Frame?
@@ -332,7 +334,10 @@ api.nvim_set_decoration_provider(edges, {
         if span.header > top then
           mark(span.header, { virt_text = (self:top_edge(span, width, hl)), virt_text_win_col = 0 })
         end
+        local changed = frame.cells[span.id].changed
         for row = math.max(span.first, top + 1), math.min(span.bottom - 1, bottom + 1) do
+          local left = changed and changed[row - span.first + 1] and "MarimoChanged" or hl
+          mark(row, { virt_text = { { "│ ", left } }, virt_text_win_col = 0 })
           mark(row, { virt_text = { { "│", hl } }, virt_text_win_col = width - 1 })
         end
         if span.bottom <= bottom + 1 then
@@ -344,19 +349,16 @@ api.nvim_set_decoration_provider(edges, {
   end,
 })
 
---- Place each cell's left edge, sign, and output.
+--- Reserve the left margin and place each cell's sign and output.
 ---@param frame marimo.Frame
 function Notebook:decorate(frame)
   api.nvim_buf_clear_namespace(self.buf, marks, 0, -1)
   self.anchors = {}
   for _, span in ipairs(frame.spans) do
     local cell = frame.cells[span.id]
-    local edge = self:edge(span.id)
     for row = span.first, span.bottom - 1 do
-      -- A line another client added or changed shows on the cell's left edge.
-      local theirs = cell.changed and cell.changed[row - span.first + 1]
       api.nvim_buf_set_extmark(self.buf, marks, row - 1, 0, {
-        virt_text = { { "│ ", theirs and "MarimoChanged" or edge } },
+        virt_text = { { "  " } },
         virt_text_pos = "inline",
         right_gravity = false,
       })
