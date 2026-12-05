@@ -263,6 +263,65 @@ return {
     s.done()
   end,
 
+  ["a crashed server reopens its notebooks and reattaches the unsaved cell buffer"] = function()
+    local s = server({ notebookDocumentSync = takes_notebooks })
+    local peer = server({ notebookDocumentSync = takes_notebooks })
+    vim.lsp.config(peer.name, { filetypes = { s.filetype } })
+    local book = s.open(notebook({ cell("a", "saved") }))
+    local other = notebook({ cell("b", "other") })
+    other.uri = "file:///work/other.py"
+    s.open(other)
+    s.wait("notebookDocument/didOpen", 2)
+    peer.wait("notebookDocument/didOpen", 2)
+    local buf = buffer("a", "draft", s.filetype)
+    book:attach(buf, false)
+    s.wait("notebookDocument/didChange")
+    s.die()
+
+    local reopened = { s.wait("notebookDocument/didOpen", 3), s.wait("notebookDocument/didOpen", 4) }
+    t.eq({ book.notebook.uri, other.uri }, vim.tbl_map(function(msg) return msg.notebookDocument.uri end, reopened))
+    local edit = s.wait("notebookDocument/didChange", 2).change.cells.textContent[1]
+    t.eq({ "draft\n", vim.lsp.util.buf_versions[buf] }, { edit.changes[1].text, edit.document.version })
+    t.eq({ 2, 1, 2 }, { s.starts, peer.starts, #peer.sent("notebookDocument/didOpen") })
+    s.push("a", "about the draft")
+    settle()
+    t.eq({}, messages(vim.diagnostic.get(buf)), "the editor was hidden before the crash")
+    book:set_diagnostics_enabled(buf, true)
+    vim.wait(1000, function() return #vim.diagnostic.get(buf) > 0 end, 5)
+    t.eq({ "about the draft" }, messages(vim.diagnostic.get(buf)))
+
+    s.die()
+    settle()
+    t.eq(2, s.starts, "a failing replacement does not cause a restart loop")
+    api.nvim_buf_delete(buf, { force = true })
+    s.done()
+    peer.done()
+  end,
+
+  ["a notebook closed during server exit stays closed"] = function()
+    local s = server({ notebookDocumentSync = takes_notebooks })
+    local book
+    vim.lsp.config(s.name, { on_exit = function() book:close() end })
+    book = s.open(notebook({ cell("a", "x") }))
+    s.wait("notebookDocument/didOpen")
+    s.die()
+    settle()
+    t.eq(1, s.starts)
+    t.eq({}, book.entries)
+    s.done()
+  end,
+
+  ["stopping a notebook client explicitly leaves it stopped"] = function()
+    local s = server({ notebookDocumentSync = takes_notebooks })
+    s.open(notebook({ cell("a", "x") }))
+    s.wait("notebookDocument/didOpen")
+    s.client():stop(true)
+    settle()
+    t.eq(1, s.starts)
+    t.eq(nil, s.client())
+    s.done()
+  end,
+
   ["settings the caller adds reach the server with the user's own, and each set of them has a server of its own"] = function()
     local s = server({ notebookDocumentSync = takes_notebooks })
     vim.lsp.config(s.name, { settings = { made = { level = "strict", python = "/the/user/chose" } } })

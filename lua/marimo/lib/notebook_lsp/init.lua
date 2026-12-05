@@ -59,6 +59,7 @@ M.suffix = "+notebook"
 ---@field client? vim.lsp.rpc.Dispatchers Neovim's client.
 ---@field sync? table|false The server's `notebookDocumentSync`; false when it offers none.
 ---@field ready boolean The server has been told `initialized`.
+---@field retry_after? number Earliest monotonic time (ms) for another automatic restart.
 ---@field closed boolean
 ---@field entries marimo.lsp.Entry[]
 ---@field cells table<string, marimo.lsp.CellState> By the cell's URI: every cell the server holds, and every cell with a buffer.
@@ -209,10 +210,12 @@ local from_buffer = {
 --- Stand between Neovim's client and a server's connection.
 ---@param session marimo.lsp.Session
 ---@param inner string[]|fun(dispatchers: vim.lsp.rpc.Dispatchers, config: vim.lsp.ClientConfig): marimo.lsp.Connection The user's command.
+---@param reconnect fun(entry: marimo.lsp.Entry)
 ---@return fun(dispatchers: vim.lsp.rpc.Dispatchers, config: vim.lsp.ClientConfig): marimo.lsp.Connection
-local function proxy(session, inner)
+local function proxy(session, inner, reconnect)
   return function(dispatchers, config)
     -- From the server.
+    local stopping = false
     local ours = vim.tbl_extend("force", {}, dispatchers)
     ours.notification = function(method, params)
       local cell = method == "textDocument/publishDiagnostics" and type(params) == "table" and session.cells[params.uri]
@@ -224,16 +227,21 @@ local function proxy(session, inner)
       return dispatchers.notification(method, params)
     end
     ours.on_exit = function(...)
-      -- If it died with notebooks on it, what it said of them is no longer so.
+      local retry = not stopping and not session.closed and (not session.retry_after or vim.uv.now() >= session.retry_after)
       session.closed = true
       if M.sessions[session.key] == session then M.sessions[session.key] = nil end
-      for _, entry in ipairs(vim.list_slice(session.entries)) do
-        for uri, cell in pairs(session.cells) do
-          if cell.entry == entry and cell.diagnostics and #cell.diagnostics > 0 then record_diagnostics(session, uri, cell, {}) end
-        end
-        release(session, entry)
+      for uri, cell in pairs(session.cells) do
+        if cell.diagnostics and #cell.diagnostics > 0 then record_diagnostics(session, uri, cell, {}) end
       end
-      return dispatchers.on_exit(...)
+      dispatchers.on_exit(...)
+      -- Let Neovim detach the old client first. Closing a notebook in the
+      -- meantime removes its entry, so only notebooks still open rejoin.
+      vim.schedule(function()
+        for _, entry in ipairs(vim.list_slice(session.entries)) do
+          if retry and vim.lsp.is_enabled(session.name) then reconnect(entry) end
+          release(session, entry)
+        end
+      end)
     end
 
     local rpc ---@type marimo.lsp.Connection
@@ -267,6 +275,8 @@ local function proxy(session, inner)
             end
             return answer(err, result)
           end
+        elseif method == "shutdown" then
+          stopping = true
         end
         return rpc.request(method, params, callback, notify_reply)
       end,
@@ -276,7 +286,7 @@ local function proxy(session, inner)
         if uri and cell and cell.buf and method:find("^textDocument/") then
           -- A cell's buffer: it reaches the server as part of the notebook, never as a file.
           local handle = from_buffer[method]
-          if handle then
+          if handle and not session.closed then
             handle(session, uri, cell, params)
             flush(session, cell.entry)
           end
@@ -293,7 +303,10 @@ local function proxy(session, inner)
         return sent
       end,
       is_closing = function() return rpc.is_closing() end,
-      terminate = function() return rpc.terminate() end,
+      terminate = function()
+        stopping = true
+        return rpc.terminate()
+      end,
     }
   end
 end
@@ -323,13 +336,15 @@ local function attach(session, entry, buf, enabled)
   local cell = session.cells[uri] or { entry = entry }
   session.cells[uri], cell.buf = cell, buf
   cell.diagnostics_enabled = enabled
-  vim.lsp.buf_attach_client(buf, session.client_id)
+  if not session.closed then vim.lsp.buf_attach_client(buf, session.client_id) end
 end
 
 --- Join the session for this server, starting it if this is its first notebook.
 ---@param book marimo.lsp.Book
 ---@param config vim.lsp.Config
-local function connect(book, config)
+---@param retry_after? number
+---@return marimo.lsp.Session?
+local function connect(book, config, retry_after)
   local notebook, opts = book.notebook, book.opts
   local name = config.name
   if not name or not config.cmd then return end
@@ -347,13 +362,23 @@ local function connect(book, config)
   book.entries[session] = entry
   if M.sessions[key] then
     if session.ready then admit(session, entry) end
-    return
+    return book.entries[session] and session
   end
 
   M.sessions[key] = session
+  session.retry_after = retry_after
   local own = vim.deepcopy(config)
   own.name = name .. M.suffix
-  own.cmd = proxy(session, config.cmd)
+  own.cmd = proxy(session, config.cmd, function(previous)
+    -- If the replacement exits within 30 seconds, leave it stopped.
+    local replacement = connect(previous.book, config, vim.uv.now() + 30000)
+    if not replacement then return end
+    for _, cell in pairs(session.cells) do
+      if cell.entry == previous and cell.buf and api.nvim_buf_is_loaded(cell.buf) then
+        attach(replacement, previous.book.entries[replacement], cell.buf, cell.diagnostics_enabled ~= false)
+      end
+    end
+  end)
   own.root_dir, own.root_markers, own.workspace_folders = root, nil, nil
   if server.settings then own.settings = vim.tbl_deep_extend("keep", own.settings or {}, server.settings) end
   session.client_id = vim.lsp.start(own, { attach = false, reuse_client = function() return false end })
@@ -361,10 +386,12 @@ local function connect(book, config)
     M.sessions[key] = nil
     release(session, entry)
   end
+  return book.entries[session] and session
 end
 
 --- Open a notebook on every server the user has enabled for its filetype,
---- starting the ones not yet running.
+--- starting the ones not yet running. If a server exits unexpectedly, its
+--- open notebooks and cell buffers reconnect to a shared replacement.
 --- The `on_diagnostics` callback can run during a notebook update, including
 --- for cells that have never had a buffer. Its ranges use the server's position encoding.
 ---@param notebook marimo.lsp.Notebook
