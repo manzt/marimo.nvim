@@ -49,9 +49,31 @@ end
 function M.pick() require("marimo.ui.picker").open() end
 
 --- Edit the current file as a live notebook in Neovim.
+--- Write a new file first, prompting for its path if the buffer has no name.
 --- Attach directly when one catalog entry matches the file. If several match,
 --- prompt for one. If none match, start a host for the saved file.
-function M.edit() require("marimo.launch").current(true, M.attach) end
+function M.edit()
+  local api = vim.api
+  local win, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  local name = api.nvim_buf_get_name(buf)
+
+  local function connect(write)
+    if write then
+      local ok, err = pcall(api.nvim_cmd, write, {})
+      if not ok then return effects.notify(tostring(err), "error") end
+    end
+    if api.nvim_get_current_win() == win and api.nvim_get_current_buf() == buf then
+      require("marimo.launch").current(true, M.attach)
+    end
+  end
+
+  if vim.bo[buf].buftype ~= "" or (name ~= "" and vim.uv.fs_stat(name)) then return connect() end
+  if name ~= "" then return connect({ cmd = "write" }) end
+  vim.ui.input({ prompt = "Save notebook as: ", completion = "file" }, function(path)
+    if not path or path == "" or api.nvim_get_current_win() ~= win or api.nvim_get_current_buf() ~= buf then return end
+    connect({ cmd = "saveas", args = { vim.fs.abspath(path) }, magic = { file = false } })
+  end)
+end
 
 --- Return the current notebook's status for display in a statusline.
 --- Other buffers return an empty string. `vim.b.marimo_status` holds the unformatted status.

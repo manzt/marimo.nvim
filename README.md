@@ -23,7 +23,9 @@ A Neovim client for the [marimo host protocol](https://github.com/marimo-team/ma
 nvim notebook.py # or notebook.md
 ```
 
-Run `:MarimoEdit` to attach to the file or start a host if needed.
+Run `:MarimoEdit` to attach to the file or start a host if needed. If the file
+is new, the command writes it first. From an unnamed buffer, it asks where to
+save the notebook.
 
 - `:MarimoHelp` lists the keybindings for the current buffer
 - `:MarimoOpen` opens the host's web UI in the browser
