@@ -1,48 +1,47 @@
 local t = require("helpers")
-local launch = require("marimo.launch")
+local marimo = require("marimo")
+local discovery = require("marimo.discovery")
 
 return {
-  ["edit writes a new notebook before it looks for a host"] = function()
+  ["MarimoEdit writes named notebook buffers before connecting"] = function()
     local api = vim.api
-    local file = vim.fn.tempname() .. " 100%.md"
+    local file = vim.fn.tempname() .. ".py"
+    local text_file = file .. ".txt"
     local original = api.nvim_get_current_buf()
     local buf = api.nvim_create_buf(true, false)
     api.nvim_set_current_buf(buf)
-    local input, current = vim.ui.input, launch.current
-    local calls = 0
-    launch.current = function()
-      calls = calls + 1
-      t.eq(vim.uv.fs_realpath(file), vim.uv.fs_realpath(api.nvim_buf_get_name(buf)))
-      t.eq({ "# Notebook" }, vim.fn.readfile(file))
-      t.eq(false, vim.bo[buf].modified)
+    local input, notebooks, attach = vim.ui.input, discovery.notebooks, marimo.attach
+    vim.ui.input = function() error("unexpected filename prompt") end
+    discovery.notebooks = function(reply)
+      reply({ { file = api.nvim_buf_get_name(buf) } }, {}, {})
     end
+    local opened = {}
+    marimo.attach = function(book) opened[#opened + 1] = vim.fn.readfile(book.file) end
     local ok, err = pcall(function()
-      api.nvim_buf_set_lines(buf, 0, -1, false, { "# Notebook" })
-      vim.ui.input = function(_, reply) reply(nil) end
-      require("marimo").edit()
-      t.eq(0, calls)
+      vim.cmd.runtime("plugin/marimo.lua")
+      vim.cmd.MarimoEdit()
       t.eq("", api.nvim_buf_get_name(buf))
+      t.eq({}, opened)
 
-      vim.ui.input = function(_, reply) reply(file) end
-      vim.fn.writefile({ "existing notebook" }, file)
-      require("marimo").edit()
-      t.eq({ "existing notebook" }, vim.fn.readfile(file))
-      t.eq(0, calls)
-      t.eq("", api.nvim_buf_get_name(buf))
+      vim.cmd.file({ args = { file } })
+      vim.cmd.MarimoEdit()
+      api.nvim_buf_set_lines(buf, 0, -1, false, { "# A pending edit" })
+      vim.cmd.MarimoEdit()
+      t.eq({ {}, { "# A pending edit" } }, opened)
+      t.eq(false, vim.bo[buf].modified)
 
-      vim.fn.delete(file)
-      require("marimo").edit()
-      t.eq(1, calls)
-
-      vim.fn.delete(file)
-      vim.ui.input = function() error("a named buffer already has a path") end
-      require("marimo").edit()
-      t.eq(2, calls)
+      vim.cmd.file({ args = { text_file } })
+      vim.cmd.write()
+      api.nvim_buf_set_lines(buf, 0, -1, false, { "pending" })
+      vim.cmd.MarimoEdit()
+      t.eq({ "# A pending edit" }, vim.fn.readfile(text_file))
+      t.eq(true, vim.bo.modified)
     end)
-    vim.ui.input, launch.current = input, current
+    vim.ui.input, discovery.notebooks, marimo.attach = input, notebooks, attach
     api.nvim_set_current_buf(original)
     api.nvim_buf_delete(buf, { force = true })
     vim.fn.delete(file)
+    vim.fn.delete(text_file)
     assert(ok, err)
   end,
 }
