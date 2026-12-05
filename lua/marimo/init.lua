@@ -48,28 +48,11 @@ end
 --- Browse notebooks advertised by running local hosts, including notebooks with no kernel.
 function M.pick() require("marimo.ui.picker").open() end
 
-local notebook_extensions = { py = true, md = true, markdown = true, qmd = true }
-
 --- Edit the current file as a live notebook in Neovim.
 --- Write a named Python or Markdown notebook first if it is new or modified.
 --- Attach directly when one catalog entry matches the file. If several match,
 --- prompt for one. If none match, start a host for the saved file.
-function M.edit()
-  local api = vim.api
-  local buf = api.nvim_get_current_buf()
-  if vim.bo[buf].buftype == "" then
-    local name = api.nvim_buf_get_name(buf)
-    if name == "" then return effects.notify("Name this buffer with :file notebook.py, or choose a notebook with :Marimo") end
-    local ext = vim.fn.fnamemodify(name, ":e")
-    if notebook_extensions[ext] and (vim.bo[buf].modified or not vim.uv.fs_stat(name)) then
-      local win = api.nvim_get_current_win()
-      local ok, err = pcall(vim.cmd.write)
-      if not ok then return effects.notify(tostring(err), "error") end
-      if api.nvim_get_current_win() ~= win or api.nvim_get_current_buf() ~= buf then return end
-    end
-  end
-  require("marimo.launch").current(true, M.attach)
-end
+function M.edit() require("marimo.launch").current(true, M.attach) end
 
 --- Return the current notebook's status for display in a statusline.
 --- Other buffers return an empty string. `vim.b.marimo_status` holds the unformatted status.

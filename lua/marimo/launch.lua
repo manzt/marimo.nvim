@@ -15,6 +15,7 @@ M.poll_ms = 500
 --- second host.
 ---@type table<string, true>
 local searching = {}
+local notebook_extensions = { py = true, md = true, markdown = true, qmd = true }
 
 --- Start a host for a file. Its last stderr line explains a failed start.
 ---@param file string
@@ -42,8 +43,13 @@ end
 ---@param on_notebook fun(notebook: marimo.Book, host_job: integer?): marimo.Program?
 function M.current(start_if_missing, on_notebook)
   local win, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  if start_if_missing and vim.bo[buf].buftype == "" and notebook_extensions[vim.fn.expand("%:e")] then
+    local ok, err = pcall(vim.cmd.update)
+    if not ok then return effects.notify(tostring(err), "error") end
+    if api.nvim_get_current_win() ~= win or api.nvim_get_current_buf() ~= buf then return end
+  end
   local file = lock.path(buf)
-  if not file then return effects.notify("Open a notebook file, or choose one with :Marimo") end
+  if not file then return effects.notify("Open a notebook file, name this buffer with :file notebook.py, or choose one with :Marimo") end
   if start_if_missing and lock.unsaved(file) then return effects.notify("Save your source changes with :write before :MarimoEdit") end
   if searching[file] then return effects.notify("Already connecting to " .. vim.fs.basename(file)) end
   searching[file] = true
