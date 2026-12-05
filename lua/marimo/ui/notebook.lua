@@ -369,9 +369,7 @@ function Notebook:decorate(frame)
       -- Leave the sign column on every source line available for diagnostics.
       api.nvim_buf_set_extmark(self.buf, marks, span.header - 1, 0, { sign_text = cell.sign[1], sign_hl_group = cell.sign[2], priority = 15 })
     end
-    local rows = cell.output
-    if cell.image then rows = vim.list_extend(vim.list_slice(rows), images.rows(cell.image)) end
-    api.nvim_buf_set_extmark(self.buf, marks, span.bottom - 1, 0, { virt_lines = rows })
+    api.nvim_buf_set_extmark(self.buf, marks, span.bottom - 1, 0, { virt_lines = cell.output })
   end
 end
 

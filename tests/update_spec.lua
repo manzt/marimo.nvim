@@ -62,10 +62,10 @@ return {
     local model = t.live()
     local figure = { mimetype = "application/vnd.marimo+mimebundle", data = vim.json.encode({ ["image/png"] = "data:image/png;base64," .. t.png(640, 480) }) }
     update(model, Msg.received_events(t.result("a", "x = 1", figure)))
-    local cell = view(model, { width = 62 }).cells.a
-    t.eq({}, cell.output, "no text rows, and no <empty>")
-    t.eq({ png = t.png(640, 480), rows = 14, width = 640, height = 480 }, cell.image)
-    t.eq(3, view(model, { width = 12 }).cells.a.image.rows, "fewer rows where the scaled width would not fit")
+    local cell = view(model, { width = 62, inline_images = true }).cells.a
+    t.eq(14, #cell.output, "reserve the image rows")
+    t.eq({ png = t.png(640, 480), offset = 0, rows = 14, width = 640, height = 480 }, cell.pictures[1])
+    t.eq(3, view(model, { width = 12, inline_images = true }).cells.a.pictures[1].rows, "fewer rows where the scaled width would not fit")
     t.eq("‹image/png›", update(model, Msg.invoked_output("a"))[1].text)
   end,
 
@@ -73,7 +73,7 @@ return {
     local model = t.live()
     local old, new = { mimetype = "image/png", data = t.png(640, 480) }, { mimetype = "image/png", data = t.png(800, 600) }
     update(model, Msg.received_events(t.result("a", "x = 1", old)))
-    local function shown() return view(model, { width = 62 }).cells.a end
+    local function shown() return view(model, { width = 62, inline_images = true }).cells.a end
 
     -- The host removes the old output and execution before the new one starts.
     update(model, Msg.received_events({
@@ -81,11 +81,11 @@ return {
       { name = "execution.removed", data = { id = "e-a" } },
       t.event("execution", { id = "e2", cell_id = "a", runtime_id = "r1", code_fingerprint = "fp:x = 1", created_at = "2", state = { status = "running" } }),
     }))
-    t.eq({ old.data, "…" }, { shown().image.png, shown().sign[1] }, "the old picture stays, marked as running")
+    t.eq({ old.data, "…" }, { shown().pictures[1].png, shown().sign[1] }, "the old picture stays, marked as running")
 
     -- The new execution shows something, and that takes over at once.
     update(model, Msg.received_events({ t.event("output", { id = "o2", execution_id = "e2", media = new }) }))
-    t.eq(new.data, shown().image.png)
+    t.eq(new.data, shown().pictures[1].png)
 
     -- A later run that shows nothing ends with nothing shown.
     update(model, Msg.received_events({
@@ -94,7 +94,7 @@ return {
       { name = "execution.removed", data = { id = "e2" } },
       t.event("execution", { id = "e3", cell_id = "a", runtime_id = "r1", code_fingerprint = "fp:x = 1", created_at = "3", state = { status = "completed", outcome = { kind = "succeeded" }, depends_on = {} } }),
     }))
-    t.eq(nil, shown().image)
+    t.eq(nil, shown().pictures[1])
   end,
 
   ["a figure shown with plt.show() arrives on the console and is still an image"] = function()
@@ -102,7 +102,7 @@ return {
     local events = t.result("a", "x = 1", nil)
     events[#events + 1] = t.event("console", { id = "c1", execution_id = "e-a", seq = 0, content = { kind = "media", media = { mimetype = "image/png", data = t.png(640, 480) } } })
     update(model, Msg.received_events(events))
-    t.eq(t.png(640, 480), view(model, { width = 62 }).cells.a.image.png)
+    t.eq(t.png(640, 480), view(model, { width = 62, inline_images = true }).cells.a.pictures[1].png)
   end,
 
   ["a pause sends the edited cell against the version it was based on"] = function()

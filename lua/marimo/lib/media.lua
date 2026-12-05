@@ -51,6 +51,13 @@ function M.project(media)
   return shown
 end
 
+---@class marimo.Picture
+---@field png string Base64 PNG bytes.
+---@field width integer Width in pixels.
+---@field height integer Height in pixels.
+---@field rows integer Height in terminal rows.
+---@field offset integer Number of output rows before the image.
+
 M.max_image_rows = 14
 
 --- How a PNG should sit under its cell: the rows to give it, and its size
@@ -62,8 +69,9 @@ M.max_image_rows = 14
 --- cell is at least 0.4 times as wide as it is tall.
 ---@param png string Base64 PNG.
 ---@param width integer Columns available.
----@return { png: string, rows: integer, width: integer, height: integer }? picture Nil if the data is not a PNG.
-function M.picture(png, width)
+---@param offset integer Number of output rows before the image.
+---@return marimo.Picture? picture Nil if the data is not a PNG.
+function M.picture(png, width, offset)
   local ok, head = pcall(vim.base64.decode, png:sub(1, 32)) -- the first 24 bytes hold the size
   if not ok or head:sub(2, 4) ~= "PNG" or #head < 24 then return end
   local function int(at)
@@ -73,7 +81,7 @@ function M.picture(png, width)
   local w, h = int(17), int(21)
   if w == 0 or h == 0 then return end
   local rows = math.max(1, math.min(M.max_image_rows, math.floor(width * 0.4 * h / w)))
-  return { png = png, rows = rows, width = w, height = h }
+  return { png = png, rows = rows, width = w, height = h, offset = offset }
 end
 
 local function indent(text) return "    " .. text:gsub("\n", "\n    ") end

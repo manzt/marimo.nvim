@@ -41,7 +41,7 @@ local M = {}
 ---@field diagnostics marimo.Diagnostic[] Findings from the host's analysis and the cell's execution.
 ---@field served table<string, marimo.Diagnostic[]> What each language server finds wrong with it, by server.
 ---@field waiting? string Why the cell has not started, when it was asked to run and the host has not taken the run yet.
----@field image? { png: string, rows: integer, width: integer, height: integer } A PNG to draw under the text rows: the rows to give it, and its size in pixels.
+---@field pictures marimo.Picture[] Images to place in the reserved output rows.
 
 ---@class marimo.Frame
 ---@field lines string[]
@@ -57,6 +57,7 @@ local M = {}
 
 ---@class marimo.ViewEnv What the view needs to know about the screen.
 ---@field width integer Display cells available for output.
+---@field inline_images? boolean Whether the terminal can display images inline.
 
 local signs = {
   stale = { "◌", "DiagnosticWarn" },
@@ -365,6 +366,16 @@ function M.view(model, env)
       local prompt = result.input.prompt ~= "" and result.input.prompt or "input"
       output[#output + 1] = { { "  ⌨ " .. prompt .. "  :MarimoInput", "DiagnosticInfo" } }
     end
+    local pictures = {}
+    if shown.png then
+      local picture = media.picture(shown.png, env.width - 2, #output)
+      if picture and env.inline_images then
+        pictures[#pictures + 1] = picture
+        for _ = 1, picture.rows do output[#output + 1] = { { "", "Normal" } } end
+      else
+        output[#output + 1] = { { "  ‹image›  :MarimoOpen", "Comment" } }
+      end
+    end
     frame.cells[id] = {
       sign = waiting[id] and state ~= "conflict" and signs.queued or signs[state],
       waiting = waiting[id] and (progress(model) or "waiting for kernel"):lower() or nil,
@@ -375,7 +386,7 @@ function M.view(model, env)
       settling = state == "stale" and reason ~= "previous runtime",
       changed = model.changed[id] and text.added(text.lines(model.changed[id]), source) or nil,
       output = output,
-      image = shown.png and media.picture(shown.png, env.width - 2) or nil,
+      pictures = pictures,
       editable = can_edit and cell.code ~= nil,
       input = result.input,
     }

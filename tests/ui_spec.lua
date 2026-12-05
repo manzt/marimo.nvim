@@ -134,7 +134,7 @@ return {
     local function kinds() return vim.tbl_map(function(entry) return entry[1] end, log) end
 
     show(t.png(640, 480))
-    local span, picture = nb.frame.by_id.a, nb.frame.cells.a.image
+    local span, picture = nb.frame.by_id.a, nb.frame.cells.a.pictures[1]
     local win = nb:window()
     local edge = vim.fn.screenpos(win, span.bottom, 1).row
     local id = log[1][2]

@@ -115,20 +115,7 @@ end
 ---@return boolean
 function M.enabled() return M.supported == true and require("marimo.config").options.inline_images end
 
---- The rows to draw under a cell for its picture: room for the image, or a
---- note that one is there.
----@param picture { rows: integer }
----@return marimo.Chunk[][]
-function M.rows(picture)
-  if not M.enabled() then return { { { "  ‹image›  :MarimoOpen", "Comment" } } } end
-  local rows = {}
-  for _ = 1, picture.rows do
-    rows[#rows + 1] = { { "", "Normal" } }
-  end
-  return rows
-end
-
---- Images on screen, by notebook and then cell id.
+--- Images on screen, keyed by cell id and picture number within the cell.
 ---@type table<marimo.ui.Notebook, table<string, marimo.ui.Image>>
 local shown = setmetatable({}, { __mode = "k" })
 
@@ -147,26 +134,26 @@ end
 ---@param nb marimo.ui.Notebook
 ---@param win integer
 ---@param span marimo.Span
----@param cell marimo.CellView
----@return marimo.ui.Placement? placement Nil if no rows are visible or a popup overlaps the output.
-local function visible_placement(nb, win, span, cell)
+---@param output_height integer Height of the cell's entire output in screen rows.
+---@param picture marimo.Picture
+---@return marimo.ui.Placement? placement Nil if no rows are visible or a popup overlaps the image.
+local function visible_placement(nb, win, span, output_height, picture)
   local info = vim.fn.getwininfo(win)[1]
   local view, folded = api.nvim_win_call(win, function() return vim.fn.winsaveview(), vim.fn.foldclosed(span.bottom) ~= -1 end)
   if folded then return end
-  local total = cell.image.rows
   local edge = vim.fn.screenpos(win, span.bottom, 1).row
-  local top, skip
+  local top
   if edge > 0 then
-    top, skip = edge + 1 + #cell.output, 0 -- under the frame's bottom edge and the text rows
+    top = edge + 1 + picture.offset
   elseif view.topline == span.bottom + 1 then
-    -- The bottom edge has scrolled off, but the last `topfill` rows of the
-    -- output under it still show at the top of the window.
-    local showing = math.min(total, view.topfill)
-    top, skip = info.winrow + view.topfill - showing, total - showing
+    -- Only the last topfill rows of this cell's virtual lines are on screen.
+    top = info.winrow + view.topfill - output_height + picture.offset
   else
     return
   end
-  local rows = math.min(total - skip, info.winrow + info.height - top)
+  local skip = math.max(0, info.winrow - top)
+  top = top + skip
+  local rows = math.min(picture.rows - skip, info.winrow + info.height - top)
   if rows <= 0 then return end
   local col = info.wincol + info.textoff + 2
   -- The terminal chooses the scaled width. Even a narrow image uses the full
@@ -181,7 +168,7 @@ local function visible_placement(nb, win, span, cell)
       if rows_overlap and popup.wincol < info.wincol + info.width and col < popup.wincol + width then return end
     end
   end
-  return { row = top, col = col, rows = rows, skip = skip, total = total }
+  return { row = top, col = col, rows = rows, skip = skip, total = picture.rows }
 end
 
 --- Take every image of a notebook off the screen.
@@ -199,44 +186,39 @@ function M.sync(nb)
   local frame = nb.frame
   local win = frame and M.enabled() and api.nvim_buf_is_valid(nb.buf) and nb:window()
   if not frame or not win or api.nvim_win_get_tabpage(win) ~= api.nvim_get_current_tabpage() then return M.clear(nb) end
-  local images = shown[nb] or {}
-  shown[nb] = images
-  for id, image in pairs(images) do
-    if not (frame.cells[id] and frame.cells[id].image) then
-      M.terminal.delete(image.id)
-      images[id] = nil
-    end
-  end
+  local previous, visible = shown[nb] or {}, {}
   for _, span in ipairs(frame.spans) do
-    local cell, image = frame.cells[span.id], images[span.id]
-    local picture = cell.image
-    local at = picture and visible_placement(nb, win, span, cell)
-    if picture and not at then
-      if image then M.terminal.delete(image.id) end
-      images[span.id] = nil
-    elseif picture and at then
-      local crop
-      if at.rows < picture.rows then
-        crop = {
-          y = math.floor(picture.height * at.skip / picture.rows),
-          h = math.max(1, math.floor(picture.height * at.rows / picture.rows)),
-          w = picture.width,
-        }
-      end
-      if not image or image.png ~= picture.png then
-        -- A new picture goes down before the old one comes off, so the cell
-        -- is never blank in between.
-        next_id = next_id + 1
-        M.terminal.transmit(next_id, picture.png)
-        M.terminal.place(next_id, at, crop)
-        if image then M.terminal.delete(image.id) end
-        images[span.id] = { id = next_id, png = picture.png, at = at }
-      elseif not vim.deep_equal(image.at, at) then
-        M.terminal.place(image.id, at, crop)
-        image.at = at
+    local cell = frame.cells[span.id]
+    for i, picture in ipairs(cell.pictures) do
+      local at = visible_placement(nb, win, span, #cell.output, picture)
+      if at then
+        local key = span.id .. ":" .. i
+        local image = previous[key]
+        local crop
+        if at.rows < picture.rows then
+          crop = {
+            y = math.floor(picture.height * at.skip / picture.rows),
+            h = math.max(1, math.floor(picture.height * at.rows / picture.rows)),
+            w = picture.width,
+          }
+        end
+        if image and image.png == picture.png then
+          previous[key] = nil
+          if not vim.deep_equal(image.at, at) then M.terminal.place(image.id, at, crop) end
+          image.at = at
+          visible[key] = image
+        else
+          next_id = next_id + 1
+          M.terminal.transmit(next_id, picture.png)
+          M.terminal.place(next_id, at, crop)
+          visible[key] = { id = next_id, png = picture.png, at = at }
+        end
       end
     end
   end
+  -- Place replacements before retiring old images to avoid a blank frame.
+  for _, image in pairs(previous) do M.terminal.delete(image.id) end
+  shown[nb] = visible
 end
 
 ---@type table<marimo.ui.Notebook, true>
