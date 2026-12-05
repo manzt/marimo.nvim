@@ -314,6 +314,55 @@ end
 local Book = {}
 Book.__index = Book
 
+---@param session marimo.lsp.Session
+---@param entry marimo.lsp.Entry
+---@param buf integer
+---@param enabled boolean
+local function attach(session, entry, buf, enabled)
+  local uri = uri_of_buf(buf)
+  local cell = session.cells[uri] or { entry = entry }
+  session.cells[uri], cell.buf = cell, buf
+  cell.diagnostics_enabled = enabled
+  vim.lsp.buf_attach_client(buf, session.client_id)
+end
+
+--- Join the session for this server, starting it if this is its first notebook.
+---@param book marimo.lsp.Book
+---@param config vim.lsp.Config
+local function connect(book, config)
+  local notebook, opts = book.notebook, book.opts
+  local name = config.name
+  if not name or not config.cmd then return end
+  local server = opts.server and opts.server(name) or {}
+  local address = server.address or notebook.uri
+  if M.refused[kind(name, notebook, address)] then return end
+
+  local root = root_of(config, opts)
+  local key = table.concat({ name, root or "", server.settings and vim.inspect(server.settings) or "" }, "\n")
+  local session = M.sessions[key] or { name = name, key = key, ready = false, closed = false, entries = {}, cells = {} }
+  -- An in-process server can initialize inside vim.lsp.start. Register the
+  -- notebook before the server answers the capability check.
+  local entry = { book = book, address = address }
+  session.entries[#session.entries + 1] = entry
+  book.entries[session] = entry
+  if M.sessions[key] then
+    if session.ready then admit(session, entry) end
+    return
+  end
+
+  M.sessions[key] = session
+  local own = vim.deepcopy(config)
+  own.name = name .. M.suffix
+  own.cmd = proxy(session, config.cmd)
+  own.root_dir, own.root_markers, own.workspace_folders = root, nil, nil
+  if server.settings then own.settings = vim.tbl_deep_extend("keep", own.settings or {}, server.settings) end
+  session.client_id = vim.lsp.start(own, { attach = false, reuse_client = function() return false end })
+  if not session.client_id and M.sessions[key] == session then
+    M.sessions[key] = nil
+    release(session, entry)
+  end
+end
+
 --- Open a notebook on every server the user has enabled for its filetype,
 --- starting the ones not yet running.
 --- The `on_diagnostics` callback can run during a notebook update, including
@@ -324,38 +373,7 @@ Book.__index = Book
 function M.open(notebook, opts)
   local book = setmetatable({ notebook = notebook, opts = opts, entries = {} }, Book)
   for _, config in ipairs(vim.lsp.get_configs({ enabled = true, filetype = opts.filetype })) do
-    local name = config.name
-    local server = name and opts.server and opts.server(name) or {}
-    local address = server.address or notebook.uri
-    if name and config.cmd and not M.refused[kind(name, notebook, address)] then
-      local root = root_of(config, opts)
-      local key = table.concat({ name, root or "", server.settings and vim.inspect(server.settings) or "" }, "\n")
-      local session, entry = M.sessions[key], { book = book, address = address }
-      local running = session ~= nil
-      if not session then
-        session = { name = name, key = key, ready = false, closed = false, entries = {}, cells = {} }
-        M.sessions[key] = session
-      end
-      -- Before the server starts: one in this process answers at once, and
-      -- is judged by whether it takes the notebooks it was started for.
-      session.entries[#session.entries + 1] = entry
-      book.entries[session] = entry
-      if running then
-        if session.ready then admit(session, entry) end
-      else
-        local own = vim.deepcopy(config)
-        own.name = name .. M.suffix
-        own.cmd = proxy(session, config.cmd)
-        own.root_dir, own.root_markers, own.workspace_folders = root, nil, nil
-        -- What the user set themselves stays as they set it.
-        if server.settings then own.settings = vim.tbl_deep_extend("keep", own.settings or {}, server.settings) end
-        session.client_id = vim.lsp.start(own, { attach = false, reuse_client = function() return false end })
-        if not session.client_id and M.sessions[key] == session then
-          M.sessions[key] = nil
-          release(session, entry)
-        end
-      end
-    end
+    connect(book, config)
   end
   return book
 end
@@ -374,12 +392,8 @@ end
 ---@param buf integer Buffer whose name matches the cell URI.
 ---@param diagnostics_enabled? boolean Publish server diagnostics in this buffer on attachment. Defaults to true.
 function Book:attach(buf, diagnostics_enabled)
-  local uri = uri_of_buf(buf)
   for session, entry in pairs(self.entries) do
-    local cell = session.cells[uri] or { entry = entry }
-    session.cells[uri], cell.buf = cell, buf
-    cell.diagnostics_enabled = diagnostics_enabled ~= false
-    vim.lsp.buf_attach_client(buf, session.client_id)
+    attach(session, entry, buf, diagnostics_enabled ~= false)
   end
 end
 
