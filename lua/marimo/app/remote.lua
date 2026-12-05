@@ -100,11 +100,19 @@ local function apply(model, event)
     model.phase = "live"
   elseif name == "reset" then
     model.records, model.retained, model.doc, model.phase = Model.records(), {}, nil, "snapshot"
-    model.changed, model.analysis = {}, nil
+    model.changed, model.analysis, model.analyzed_source = {}, nil, {}
   elseif name == "document" then
     model.doc = data.document
   elseif name == "analysis" then
     model.analysis = data.analysis -- one to a notebook, replaced whole
+    model.analyzed_source = {}
+    -- A reconnect can replay an older report alongside the current document.
+    if model.doc and model.doc.etag == data.analysis.document_etag then
+      for id, report in pairs(data.analysis.cells) do
+        local cell = records.cell[id]
+        if cell and #report.diagnostics > 0 then model.analyzed_source[id] = cell.code end
+      end
+    end
   elseif name == "notebook.removed" then
     model.phase = "closed"
   elseif name == "notebook" then

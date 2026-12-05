@@ -103,11 +103,13 @@ end
 ---@param source string[]
 ---@param position { line: integer, character: integer }
 ---@param encoding? string What `character` counts; UTF-16 units when not said.
+---@param edits? marimo.Hunk[] Line edits since the report.
 ---@return integer row
 ---@return integer col
-local function locate(source, position, encoding)
-  local row = math.max(0, math.min(position.line, #source - 1))
-  local line = source[row + 1] or ""
+local function locate(source, position, encoding, edits)
+  local row = edits and text.translate(position.line, edits) or position.line
+  row = math.max(0, math.min(row, #source - 1))
+  local line = source[row + 1]
   local ok, col = pcall(vim.str_byteindex, line, encoding or "utf-16", position.character, false)
   return row, ok and col or #line
 end
@@ -170,11 +172,14 @@ local function diagnose(model, id, source, numbers, result)
   end
   ---@param item marimo.protocol.CellDiagnostic|marimo.protocol.Error
   ---@param message string
-  local function add(item, message)
+  ---@param range? marimo.protocol.Range
+  ---@param edits? marimo.Hunk[]
+  local function add(item, message, range, edits)
     local lnum, col, end_lnum, end_col = 0, 0, 0, 0 -- a finding about the whole cell sits at its start
-    if item.range then
-      lnum, col = locate(source, item.range.start)
-      end_lnum, end_col = locate(source, item.range["end"])
+    if range then
+      lnum, col = locate(source, range.start, nil, edits)
+      end_lnum, end_col = locate(source, range["end"], nil, edits)
+      if lnum == end_lnum then end_col = math.max(col, end_col) end
     end
     local lines = { message }
     for _, other in ipairs(item.related or {}) do
@@ -197,12 +202,15 @@ local function diagnose(model, id, source, numbers, result)
     }
   end
   local failure = result.failure
+  local before = model.analyzed_source[id]
+  local edits = before and before ~= table.concat(source, "\n") and text.hunks(text.lines(before), source) or nil
   for _, item in ipairs(found and found.diagnostics or {}) do
-    add(item, item.message)
+    -- Without the analyzed revision, the message still belongs to this cell.
+    add(item, item.message, before and item.range, edits)
     -- A graph error can also end an execution. Analysis has the definition ranges.
     if failure and item.kind == failure.kind and item.source == (failure.source or "marimo") and item.message == failure.message then failure = nil end
   end
-  if failure then add(failure, result.error or failure.message) end
+  if failure then add(failure, result.error or failure.message, failure.range) end
   return out
 end
 

@@ -147,7 +147,7 @@ local function carry_row(row, previous, future, line_count)
       if dest then
         if row == span.header then return dest.header end
         if row >= span.bottom then return dest.bottom + row - span.bottom end
-        return math.min(dest.bottom - 1, dest.first + text.translate(row - span.first, span.lines, dest.lines))
+        return math.min(dest.bottom - 1, dest.first + text.translate(row - span.first, text.hunks(span.lines, dest.lines)))
       end
       break
     end

@@ -44,7 +44,7 @@ local function write(cell, code)
   local cursors = {}
   for _, win in ipairs(vim.fn.win_findbuf(cell.buf)) do
     local pos = api.nvim_win_get_cursor(win)
-    local row = math.max(1, math.min(#new, 1 + text.translate(pos[1] - 1, old, new)))
+    local row = math.max(1, math.min(#new, 1 + text.translate(pos[1] - 1, hunks)))
     cursors[win] = { row, math.min(#new[row], pos[2]) }
   end
   cell.applying = true
