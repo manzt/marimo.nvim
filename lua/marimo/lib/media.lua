@@ -84,36 +84,46 @@ function M.picture(png, width, offset)
   return { png = png, rows = rows, width = w, height = h, offset = offset }
 end
 
-local function indent(text) return "    " .. text:gsub("\n", "\n    ") end
-
---- A whole result: console text, then the output, then any error.
+--- Project console entries, the final output, and any error in display order.
+--- Consecutive plain text shares a block so the notebook can cap its preview.
 ---@param result marimo.CellResult
----@return marimo.Shown
+---@return marimo.Shown[]
 function M.render(result)
-  local parts = {}
-  local console_png ---@type string? The last image written to the console, as `plt.show()` does.
+  local parts, lines = {}, {}
+  local function flush(markdown)
+    local body = vim.trim(table.concat(lines, "\n"))
+    if body ~= "" or markdown then parts[#parts + 1] = { text = body, markdown = markdown } end
+    lines = {}
+  end
+  local function append(shown)
+    if shown.png then
+      flush()
+      parts[#parts + 1] = shown
+    elseif shown.text ~= "" then
+      lines[#lines + 1] = shown.text
+    end
+  end
   for _, entry in ipairs(result.console) do
     local content = entry.content
     if content.kind == "text" then
-      parts[#parts + 1] = content.text:gsub("\n$", "")
+      lines[#lines + 1] = content.text:gsub("\n$", "")
     else
-      local media = M.project(content.media)
-      if media.text ~= "" then parts[#parts + 1] = media.text end
-      console_png = media.png or console_png
+      append(M.project(content.media))
     end
   end
-  local console = table.concat(parts, "\n")
   local output = M.project(result.media)
-  if output.text ~= "" then parts[#parts + 1] = output.text end
-  if result.error then parts[#parts + 1] = result.error end
-  local shown = { text = vim.trim(table.concat(parts, "\n")), mime = output.mime, png = output.png or console_png }
+  local markdown
   if output.markdown and output.markdown ~= "" then
-    -- Indented blocks keep console text and errors literal in a Markdown buffer.
-    shown.markdown = (console:find("%S") and indent(console) .. "\n\n" or "")
-      .. output.markdown
-      .. (result.error and "\n\n" .. indent(result.error) or "")
+    -- Indented blocks keep console text and errors literal beside the prose.
+    local console = table.concat(lines, "\n")
+    local function indent(text) return "    " .. text:gsub("\n", "\n    ") end
+    markdown = (console:find("%S") and indent(console) .. "\n\n" or "")
+      .. output.markdown .. (result.error and "\n\n" .. indent(result.error) or "")
   end
-  return shown
+  append(output)
+  if result.error then lines[#lines + 1] = result.error end
+  flush(markdown)
+  return parts
 end
 
 return M

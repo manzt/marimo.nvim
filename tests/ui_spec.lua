@@ -183,6 +183,48 @@ return {
     assert(after[4].h > before[4].h)
   end,
 
+  ["scrolling a pair of images crops each against its own output rows"] = function()
+    local images = require("marimo.ui.images")
+    local real, placements = images.terminal, {}
+    images.terminal = {
+      transmit = function() end,
+      place = function(id, at) placements[id] = at end,
+      delete = function(id) placements[id] = nil end,
+    }
+    images.supported = true
+    local ok, err = pcall(function()
+      local program = attach()
+      local png = { mimetype = "image/png", data = t.png(500, 80) }
+      local events = t.result("a", "x = 1", png)
+      events[#events + 1] = t.event("console", { id = "plot", execution_id = "e-a", seq = 0, content = { kind = "media", media = png } })
+      events[#events + 1] = t.event("console", { id = "text", execution_id = "e-a", seq = 1, content = { kind = "text", stream = "stdout", text = "between" } })
+      program:dispatch(Msg.received_events(events))
+      program:render()
+      local nb = program.ui
+      images.sync(nb)
+      local ids = vim.tbl_keys(placements)
+      table.sort(ids, function(a, b) return placements[a].row < placements[b].row end)
+      local first, second = unpack(ids)
+      local height = placements[first].total
+      t.eq(height + 1, placements[second].row - placements[first].row, "identical PNGs have separate placements")
+
+      local gap = nb.frame.by_id.a.last
+      api.nvim_win_set_cursor(nb:window(), { gap, 0 })
+      vim.fn.winrestview({ topline = gap, topfill = height + 2 })
+      vim.cmd.redraw()
+      images.sync(nb)
+      t.eq({ height - 1, 1, 0, height }, { placements[first].skip, placements[first].rows, placements[second].skip, placements[second].rows })
+
+      vim.fn.winrestview({ topline = gap, topfill = height })
+      vim.cmd.redraw()
+      images.sync(nb)
+      t.eq(nil, placements[first])
+      t.eq(height, placements[second].rows)
+    end)
+    images.terminal, images.supported = real, false
+    assert(ok, err)
+  end,
+
   ["a redraw places the image and an unfocused hover hides it until dismissed"] = function()
     local program = attach()
     local images = require("marimo.ui.images")

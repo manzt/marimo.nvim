@@ -97,12 +97,23 @@ return {
     t.eq(nil, shown().pictures[1])
   end,
 
-  ["a figure shown with plt.show() arrives on the console and is still an image"] = function()
+  ["console images, text and the final output keep their order"] = function()
     local model = t.live()
-    local events = t.result("a", "x = 1", nil)
-    events[#events + 1] = t.event("console", { id = "c1", execution_id = "e-a", seq = 0, content = { kind = "media", media = { mimetype = "image/png", data = t.png(640, 480) } } })
+    local first = { mimetype = "image/png", data = t.png(640, 120) }
+    local last = { mimetype = "image/png", data = t.png(640, 240) }
+    local events = t.result("a", "x = 1", last)
+    events[#events + 1] = t.event("console", { id = "caption", execution_id = "e-a", seq = 1, content = { kind = "text", stream = "stdout", text = "between\n" } })
+    events[#events + 1] = t.event("console", { id = "plot", execution_id = "e-a", seq = 0, content = { kind = "media", media = first } })
     update(model, Msg.received_events(events))
-    t.eq(t.png(640, 480), view(model, { width = 62, inline_images = true }).cells.a.pictures[1].png)
+    local cell = view(model, { width = 62, inline_images = true }).cells.a
+    local a, b = unpack(cell.pictures)
+    t.eq({ first.data, last.data, 0, a.rows + 1 }, { a.png, b.png, a.offset, b.offset })
+    t.eq("between", cell.output[a.rows + 1][2][1])
+    t.eq(a.rows + 1 + b.rows, #cell.output)
+
+    local fallback = view(model, { width = 62 }).cells.a.output
+    t.eq({ "  ‹image›  :MarimoOpen", "between", "  ‹image›  :MarimoOpen" }, { fallback[1][1][1], fallback[2][2][1], fallback[3][1][1] })
+    t.eq("‹image/png›\nbetween\n‹image/png›", update(model, Msg.invoked_output("a"))[1].text)
   end,
 
   ["a pause sends the edited cell against the version it was based on"] = function()

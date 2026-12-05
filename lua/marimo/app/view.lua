@@ -73,27 +73,37 @@ local stale_reasons = { ["source changed"] = true, ["inputs changed"] = true, ed
 
 M.plain_rows = 7
 
----@param shown marimo.Shown
----@param width integer
----@return marimo.Chunk[][]
-local function output_rows(shown, width)
-  if shown.text == "" then return shown.png and {} or { { { "  <empty>", "Comment" } } } end
-  local rows = {}
-  if shown.markdown then
-    for _, chunks in ipairs(markdown.rows(shown.markdown, width)) do
-      rows[#rows + 1] = vim.list_extend({ { "  ", "Normal" } }, chunks)
-    end
-  else
-    for _, line in ipairs(text.lines(shown.text)) do
-      if #rows == M.plain_rows then
-        rows[#rows + 1] = { { "  …  :MarimoOutput", "Comment" } }
-        break
+---@param parts marimo.Shown[]
+---@param env marimo.ViewEnv
+---@return marimo.Chunk[][] rows
+---@return marimo.Picture[] pictures
+local function output_rows(parts, env)
+  local rows, pictures = {}, {}
+  for _, part in ipairs(parts) do
+    if part.png then
+      local picture = env.inline_images and media.picture(part.png, env.width - 2, #rows)
+      if picture then
+        pictures[#pictures + 1] = picture
+        for _ = 1, picture.rows do rows[#rows + 1] = { { "", "Normal" } } end
+      else
+        rows[#rows + 1] = { { "  ‹image›  :MarimoOpen", "Comment" } }
       end
-      rows[#rows + 1] = { { "  ", "Normal" }, { vim.fn.strcharpart(line, 0, 200), "Normal" } }
+    elseif part.markdown then
+      for _, chunks in ipairs(markdown.rows(part.markdown, env.width)) do
+        rows[#rows + 1] = vim.list_extend({ { "  ", "Normal" } }, chunks)
+      end
+    else
+      for i, line in ipairs(text.lines(part.text)) do
+        if i > M.plain_rows then
+          rows[#rows + 1] = { { "  …  :MarimoOutput", "Comment" } }
+          break
+        end
+        rows[#rows + 1] = { { "  ", "Normal" }, { vim.fn.strcharpart(line, 0, 200), "Normal" } }
+      end
     end
   end
   if #rows == 0 then rows[1] = { { "  <empty>", "Comment" } } end
-  return rows
+  return rows, pictures
 end
 
 --- A position the host or a language server gives, as a row and a byte
@@ -360,21 +370,10 @@ function M.view(model, env)
     elseif reason then
       state = stale_reasons[reason] and "stale" or reason
     end
-    local shown = media.render(result)
-    local output = output_rows(shown, env.width)
+    local output, pictures = output_rows(media.render(result), env)
     if result.input then
       local prompt = result.input.prompt ~= "" and result.input.prompt or "input"
       output[#output + 1] = { { "  ⌨ " .. prompt .. "  :MarimoInput", "DiagnosticInfo" } }
-    end
-    local pictures = {}
-    if shown.png then
-      local picture = media.picture(shown.png, env.width - 2, #output)
-      if picture and env.inline_images then
-        pictures[#pictures + 1] = picture
-        for _ = 1, picture.rows do output[#output + 1] = { { "", "Normal" } } end
-      else
-        output[#output + 1] = { { "  ‹image›  :MarimoOpen", "Comment" } }
-      end
     end
     frame.cells[id] = {
       sign = waiting[id] and state ~= "conflict" and signs.queued or signs[state],
