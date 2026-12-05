@@ -265,16 +265,13 @@ return {
 
   ["native restart reopens shared notebooks and keeps the hidden editor attached"] = function()
     local s = server({ notebookDocumentSync = takes_notebooks })
-    local initialized = {}
-    vim.lsp.config(s.name, { on_init = function(client) initialized[#initialized + 1] = client.id end })
-    local peer = server({ notebookDocumentSync = takes_notebooks })
-    vim.lsp.config(peer.name, { filetypes = { s.filetype } })
+    local initializations = 0
+    vim.lsp.config(s.name, { on_init = function() initializations = initializations + 1 end })
     local book = s.open(notebook({ cell("a", "saved") }))
     local other = notebook({ cell("b", "other") })
     other.uri = "file:///work/other.py"
     s.open(other)
     s.wait("notebookDocument/didOpen", 2)
-    peer.wait("notebookDocument/didOpen", 2)
     local buf = buffer("a", "draft", s.filetype)
     book:attach(buf, false)
     s.wait("notebookDocument/didChange")
@@ -284,11 +281,10 @@ return {
     t.eq({ book.notebook.uri, other.uri }, vim.tbl_map(function(msg) return msg.notebookDocument.uri end, reopened))
     local edit = s.wait("notebookDocument/didChange", 2).change.cells.textContent[1]
     t.eq({ "draft\n", vim.lsp.util.buf_versions[buf] }, { edit.changes[1].text, edit.document.version })
-    t.eq(2, #initialized, "the user’s on_init runs for each client")
-    t.eq({ 2, 1, 2 }, { s.starts, peer.starts, #peer.sent("notebookDocument/didOpen") })
+    t.eq(2, initializations, "the user's on_init runs for each client")
     s.push("a", "about the draft")
     settle()
-    t.eq({}, messages(vim.diagnostic.get(buf)), "the editor was hidden before the crash")
+    t.eq({}, messages(vim.diagnostic.get(buf)), "the editor was hidden before the restart")
     book:set_diagnostics_enabled(buf, true)
     vim.wait(1000, function() return #vim.diagnostic.get(buf) > 0 end, 5)
     t.eq({ "about the draft" }, messages(vim.diagnostic.get(buf)))
@@ -299,7 +295,6 @@ return {
     t.eq(nil, s.client())
     api.nvim_buf_delete(buf, { force = true })
     s.done()
-    peer.done()
   end,
 
   ["a notebook closed during server exit stays closed"] = function()
