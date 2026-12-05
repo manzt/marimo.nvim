@@ -60,6 +60,7 @@ require("marimo").setup({
 
 Cells use notebook-aware servers enabled with `vim.lsp.enable`, including ty,
 ruff, and pyrefly. Run `:lsp restart` from a cell editor to restart its active
-clients and resync the open notebooks. Set `language_servers = false` to
-disable language servers for cells.
+clients and resync the open notebooks. From the notebook overview, use
+`:lsp restart ty+notebook` or use tab completion to choose a client.
+Set `language_servers = false` to disable language servers for cells.
 [All options](lua/marimo/config.lua)

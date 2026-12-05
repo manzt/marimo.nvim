@@ -54,6 +54,9 @@ M.suffix = "+notebook"
 ---@class marimo.lsp.Session Open notebooks sharing a language server configuration.
 ---@field name string The config it was started from.
 ---@field key string
+---@field client_name string The name used by Neovim's native LSP commands.
+---@field root? string
+---@field settings? table Kernel-specific settings supplied by the notebook.
 ---@field client_id? integer
 ---@field rpc? marimo.lsp.Connection The server.
 ---@field client? vim.lsp.rpc.Dispatchers Neovim's client.
@@ -309,6 +312,40 @@ end
 local Book = {}
 Book.__index = Book
 
+--- Native restart matches clients by name and workspace. Reserve a distinct
+--- name for each set of kernel settings until its last notebook closes.
+---@param name string
+---@param root string?
+---@param settings table?
+---@return marimo.lsp.Session
+local function session_for(name, root, settings)
+  local used = {}
+  for _, session in pairs(M.sessions) do
+    if session.name == name and session.root == root then
+      if not session.closed and vim.deep_equal(session.settings, settings) then return session end
+      used[session.client_name] = true
+    end
+  end
+
+  local base = name .. M.suffix
+  local client_name, index = base, 1
+  while used[client_name] do
+    index = index + 1
+    client_name = base .. "-" .. index
+  end
+  return {
+    key = client_name .. "\n" .. (root or ""),
+    name = name,
+    client_name = client_name,
+    root = root,
+    settings = settings and vim.deepcopy(settings),
+    entries = {},
+    cells = {},
+    ready = false,
+    closed = false,
+  }
+end
+
 --- Join the session for this server, starting it if this is its first notebook.
 ---@param book marimo.lsp.Book
 ---@param config vim.lsp.Config
@@ -321,21 +358,20 @@ local function connect(book, config)
   if M.refused[kind(name, notebook, address)] then return end
 
   local root = root_of(config, opts)
-  local key = table.concat({ name, root or "", server.settings and vim.inspect(server.settings) or "" }, "\n")
-  local session = M.sessions[key] or { name = name, key = key, ready = false, closed = false, entries = {}, cells = {} }
+  local session = session_for(name, root, server.settings)
   -- An in-process server can initialize inside vim.lsp.start. Register the
   -- notebook before the server answers the capability check.
   local entry = { book = book, address = address }
   session.entries[#session.entries + 1] = entry
   book.entries[session] = entry
-  if M.sessions[key] and not session.closed then
+  if M.sessions[session.key] then
     if session.ready then admit(session, entry) end
     return
   end
 
-  M.sessions[key] = session
+  M.sessions[session.key] = session
   local own = vim.deepcopy(config)
-  own.name = name .. M.suffix
+  own.name = session.client_name
   own.cmd = proxy(session, config.cmd)
   -- :lsp restart uses this config again. Reopen every notebook, including
   -- those with no editor for Neovim to reattach.
@@ -364,8 +400,8 @@ local function connect(book, config)
   own.root_dir, own.root_markers, own.workspace_folders = root, nil, nil
   if server.settings then own.settings = vim.tbl_deep_extend("keep", own.settings or {}, server.settings) end
   session.client_id = vim.lsp.start(own, { attach = false, reuse_client = function() return false end })
-  if not session.client_id and M.sessions[key] == session then
-    M.sessions[key] = nil
+  if not session.client_id and M.sessions[session.key] == session then
+    M.sessions[session.key] = nil
     release(session, entry)
   end
 end
