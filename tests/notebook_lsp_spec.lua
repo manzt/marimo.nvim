@@ -263,27 +263,99 @@ return {
     s.done()
   end,
 
-  ["settings the caller adds reach the server with the user's own, and each set of them has a server of its own"] = function()
+  ["native restart reopens shared notebooks and keeps the hidden editor attached"] = function()
     local s = server({ notebookDocumentSync = takes_notebooks })
-    vim.lsp.config(s.name, { settings = { made = { level = "strict", python = "/the/user/chose" } } })
-    local function open(python)
-      return s.open(notebook({ cell("a", "x = 1") }), { server = function(name) return name == s.name and { settings = { made = { python = python, extra = true } } } or nil end })
-    end
-    local one = open("/envs/one")
+    local initializations = 0
+    vim.lsp.config(s.name, { on_init = function() initializations = initializations + 1 end })
+    local book = s.open(notebook({ cell("a", "saved") }))
+    local other = notebook({ cell("b", "other") })
+    other.uri = "file:///work/other.py"
+    s.open(other)
+    s.wait("notebookDocument/didOpen", 2)
+    local buf = buffer("a", "draft", s.filetype)
+    book:attach(buf, false)
+    s.wait("notebookDocument/didChange")
+    vim.cmd("lsp restart " .. s.client().name)
+
+    local reopened = { s.wait("notebookDocument/didOpen", 3), s.wait("notebookDocument/didOpen", 4) }
+    t.eq({ book.notebook.uri, other.uri }, vim.tbl_map(function(msg) return msg.notebookDocument.uri end, reopened))
+    local edit = s.wait("notebookDocument/didChange", 2).change.cells.textContent[1]
+    t.eq({ "draft\n", vim.lsp.util.buf_versions[buf] }, { edit.changes[1].text, edit.document.version })
+    t.eq(2, initializations, "the user's on_init runs for each client")
+    s.push("a", "about the draft")
+    settle()
+    t.eq({}, messages(vim.diagnostic.get(buf)), "the editor was hidden before the restart")
+    book:set_diagnostics_enabled(buf, true)
+    vim.wait(1000, function() return #vim.diagnostic.get(buf) > 0 end, 5)
+    t.eq({ "about the draft" }, messages(vim.diagnostic.get(buf)))
+
+    s.die()
+    settle()
+    t.eq(2, s.starts, "a crash leaves the client stopped")
+    t.eq(nil, s.client())
+    api.nvim_buf_delete(buf, { force = true })
+    s.done()
+  end,
+
+  ["a notebook closed during server exit stays closed"] = function()
+    local s = server({ notebookDocumentSync = takes_notebooks })
+    local book
+    vim.lsp.config(s.name, { on_exit = function() book:close() end })
+    book = s.open(notebook({ cell("a", "x") }))
     s.wait("notebookDocument/didOpen")
-    t.eq({ made = { level = "strict", python = "/the/user/chose", extra = true } }, s.client().settings, "what the user set stays as they set it")
-    -- The same settings again: the same server.
-    local same = open("/envs/one")
+    s.die()
+    settle()
+    t.eq(1, s.starts)
+    t.eq({}, book.entries)
+    s.done()
+  end,
+
+  ["opening another notebook leaves an explicitly stopped notebook detached"] = function()
+    local s = server({ notebookDocumentSync = takes_notebooks })
+    s.open(notebook({ cell("a", "x") }))
+    s.wait("notebookDocument/didOpen")
+    vim.cmd("lsp stop " .. s.client().name)
+    settle()
+    t.eq(1, s.starts)
+    t.eq(nil, s.client())
+
+    local other = notebook({ cell("b", "y") })
+    other.uri = "file:///work/new.py"
+    s.open(other)
+    t.eq(other.uri, s.wait("notebookDocument/didOpen", 2).notebookDocument.uri)
+    t.eq(2, #s.sent("notebookDocument/didOpen"))
+    s.done()
+  end,
+
+  ["native restart keeps clients with different kernel settings separate in one workspace"] = function()
+    local s = server({ notebookDocumentSync = takes_notebooks })
+    vim.lsp.config(s.name, { settings = { made = { level = "strict" } } })
+    local function open(id, python)
+      local doc = notebook({ cell(id, "x = 1") })
+      doc.uri = "file:///work/" .. id .. ".py"
+      return s.open(doc, { server = function() return { settings = { made = { python = python, level = "loose" } } } end })
+    end
+    local one = open("a", "/envs/one")
+    s.wait("notebookDocument/didOpen")
+    t.eq({ made = { level = "strict", python = "/envs/one" } }, s.client().settings, "the user's own setting wins")
+    local same = open("b", "/envs/one")
     s.wait("notebookDocument/didOpen", 2)
     t.eq(1, s.starts)
     same:close()
-    -- Other settings: the notebook is closed there and opened on a server started for them.
-    one:close()
-    open("/envs/two")
+
+    local two = open("b", "/envs/two")
     s.wait("notebookDocument/didOpen", 3)
-    t.eq(2, s.starts)
-    vim.wait(2000, function() return #vim.lsp.get_clients({ name = s.name .. layer.suffix }) == 1 end, 5)
-    t.eq(1, #vim.lsp.get_clients({ name = s.name .. layer.suffix }), "and the one it left is stopped")
+    local a, b = buffer("a", "x = 1", s.filetype), buffer("b", "x = 1", s.filetype)
+    one:attach(a)
+    two:attach(b)
+    local other = vim.lsp.get_clients({ bufnr = b })[1]
+    api.nvim_buf_call(a, function() vim.cmd("lsp restart") end)
+    t.eq(one.notebook.uri, s.wait("notebookDocument/didOpen", 4).notebookDocument.uri)
+    local restarted = vim.lsp.get_clients({ bufnr = a })[1]
+    t.eq({ "/envs/one", "/envs/two", true }, { restarted.settings.made.python, other.settings.made.python, restarted.id ~= other.id })
+    t.eq(other.id, vim.lsp.get_clients({ bufnr = b })[1].id)
+    api.nvim_buf_delete(a, { force = true })
+    api.nvim_buf_delete(b, { force = true })
     s.done()
   end,
 

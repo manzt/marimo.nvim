@@ -51,15 +51,17 @@ M.suffix = "+notebook"
 ---@field is_closing fun(): boolean
 ---@field terminate fun()
 
----@class marimo.lsp.Session One server process and what it holds.
+---@class marimo.lsp.Session Open notebooks sharing a language server configuration.
 ---@field name string The config it was started from.
 ---@field key string
+---@field client_name string The name used by Neovim's native LSP commands.
+---@field root? string
+---@field settings? table Kernel-specific settings supplied by the notebook.
 ---@field client_id? integer
 ---@field rpc? marimo.lsp.Connection The server.
 ---@field client? vim.lsp.rpc.Dispatchers Neovim's client.
 ---@field sync? table|false The server's `notebookDocumentSync`; false when it offers none.
----@field ready boolean The server has been told `initialized`.
----@field closed boolean
+---@field state "starting"|"ready"|"stopped"
 ---@field entries marimo.lsp.Entry[]
 ---@field cells table<string, marimo.lsp.CellState> By the cell's URI: every cell the server holds, and every cell with a buffer.
 
@@ -108,7 +110,7 @@ end
 ---@param session marimo.lsp.Session
 ---@param entry marimo.lsp.Entry
 local function flush(session, entry)
-  if not session.ready or session.closed or entry.closing then return end
+  if session.state ~= "ready" or entry.closing then return end
   local notebook = entry.book.notebook
   local takes = session.sync and wire.takes(session.sync, notebook.type, entry.address)
   if not takes then return end
@@ -161,15 +163,10 @@ end
 --- Stop a server that has no notebook left.
 ---@param session marimo.lsp.Session
 local function stop(session)
-  session.closed = true
+  session.state = "stopped"
   if M.sessions[session.key] == session then M.sessions[session.key] = nil end
-  local function now()
-    local client = session.client_id and vim.lsp.get_client_by_id(session.client_id)
-    if client then client:stop() end
-  end
-  -- A server that answers inside `vim.lsp.start` is judged before the
-  -- client has an id to stop it by.
-  if session.client_id then now() else vim.schedule(now) end
+  local client = session.client_id and vim.lsp.get_client_by_id(session.client_id)
+  if client then client:stop() end
 end
 
 --- Give a running server a notebook, if it takes that kind.
@@ -191,7 +188,7 @@ local from_buffer = {
     -- The server may have diagnosed this cell before Neovim attached its buffer.
     -- Once the buffer opens, publish the report the server already sent.
     vim.schedule(function()
-      if session.closed or not cell.buffer or not cell.diagnostics_enabled or not cell.diagnostics or session.cells[uri] ~= cell then return end
+      if session.state ~= "ready" or not cell.buffer or not cell.diagnostics_enabled or not cell.diagnostics or session.cells[uri] ~= cell then return end
       session.client.notification("textDocument/publishDiagnostics", { uri = uri, diagnostics = cell.diagnostics })
     end)
   end,
@@ -213,6 +210,7 @@ local from_buffer = {
 local function proxy(session, inner)
   return function(dispatchers, config)
     -- From the server.
+    local rpc ---@type marimo.lsp.Connection
     local ours = vim.tbl_extend("force", {}, dispatchers)
     ours.notification = function(method, params)
       local cell = method == "textDocument/publishDiagnostics" and type(params) == "table" and session.cells[params.uri]
@@ -224,25 +222,26 @@ local function proxy(session, inner)
       return dispatchers.notification(method, params)
     end
     ours.on_exit = function(...)
-      -- If it died with notebooks on it, what it said of them is no longer so.
-      session.closed = true
-      if M.sessions[session.key] == session then M.sessions[session.key] = nil end
-      for _, entry in ipairs(vim.list_slice(session.entries)) do
-        for uri, cell in pairs(session.cells) do
-          if cell.entry == entry and cell.diagnostics and #cell.diagnostics > 0 then record_diagnostics(session, uri, cell, {}) end
-        end
-        release(session, entry)
+      session.state = "stopped"
+      for _, entry in ipairs(session.entries) do
+        entry.have = nil
       end
-      return dispatchers.on_exit(...)
+      -- Neovim clears buffer diagnostics on exit. Keep the editor attached
+      -- to the notebook while dropping the old server's view of its cell.
+      for uri, cell in pairs(session.cells) do
+        cell.buffer = nil
+        drop(session, uri)
+      end
+      session.rpc, session.client, session.client_id, session.sync = nil, nil, nil, nil
+      dispatchers.on_exit(...)
     end
 
-    local rpc ---@type marimo.lsp.Connection
     if type(inner) == "function" then
       rpc = inner(ours, config)
     else
       rpc = vim.lsp.rpc.start(inner, ours, { cwd = config.cmd_cwd or config.root_dir, env = config.cmd_env, detached = config.detached }) --[[@as marimo.lsp.Connection]]
     end
-    session.rpc, session.client = rpc, dispatchers
+    session.rpc, session.client, session.state = rpc, dispatchers, "starting"
 
     -- To the server.
     return {
@@ -271,40 +270,25 @@ local function proxy(session, inner)
         return rpc.request(method, params, callback, notify_reply)
       end,
       notify = function(method, params)
-        local uri = type(params) == "table" and type(params.textDocument) == "table" and params.textDocument.uri
-        local cell = uri and session.cells[uri]
-        if uri and cell and cell.buf and method:find("^textDocument/") then
-          -- A cell's buffer: it reaches the server as part of the notebook, never as a file.
-          local handle = from_buffer[method]
-          if handle then
+        -- Neovim detaches the old client after on_exit. Its didClose belongs
+        -- to that connection, even if the next one already has the buffer.
+        if session.rpc ~= rpc then return false end
+        local handle = from_buffer[method]
+        if handle then
+          local uri = params.textDocument.uri
+          local cell = session.cells[uri]
+          if cell and cell.buf then
             handle(session, uri, cell, params)
             flush(session, cell.entry)
           end
           return true
         end
-        local sent = rpc.notify(method, params)
-        if method == "initialized" then
-          session.ready = true
-          for _, entry in ipairs(vim.list_slice(session.entries)) do
-            admit(session, entry)
-          end
-          if #session.entries == 0 then stop(session) end
-        end
-        return sent
+        return rpc.notify(method, params)
       end,
       is_closing = function() return rpc.is_closing() end,
       terminate = function() return rpc.terminate() end,
     }
   end
-end
-
---- Where a server for this notebook should be rooted.
----@param config vim.lsp.Config
----@param opts marimo.lsp.Options
----@return string? root Nil when there is none to be had: no file, no project, and no working directory.
-local function root_of(config, opts)
-  local found = opts.path and config.root_markers and vim.fs.root(opts.path, config.root_markers)
-  return found or opts.root or (opts.path and vim.fs.dirname(opts.path)) or vim.uv.cwd()
 end
 
 ---@class marimo.lsp.Book A notebook, open on the servers that take it.
@@ -314,8 +298,97 @@ end
 local Book = {}
 Book.__index = Book
 
+--- Native restart matches clients by name and workspace. Reserve a distinct
+--- name for each set of kernel settings until its last notebook closes.
+---@param name string
+---@param root string?
+---@param settings table?
+---@return marimo.lsp.Session
+local function session_for(name, root, settings)
+  for _, session in pairs(M.sessions) do
+    if session.name == name and session.root == root and session.state ~= "stopped" and vim.deep_equal(session.settings, settings) then
+      return session
+    end
+  end
+
+  local base, workspace = name .. M.suffix, "\n" .. (root or "")
+  local client_name, index = base, 1
+  while M.sessions[client_name .. workspace] do
+    index = index + 1
+    client_name = base .. "-" .. index
+  end
+  return {
+    key = client_name .. workspace,
+    name = name,
+    client_name = client_name,
+    root = root,
+    settings = settings and vim.deepcopy(settings),
+    entries = {},
+    cells = {},
+    state = "starting",
+  }
+end
+
+--- Join the session for this server, starting it if this is its first notebook.
+---@param book marimo.lsp.Book
+---@param config vim.lsp.Config
+local function connect(book, config)
+  local notebook, opts = book.notebook, book.opts
+  local name = config.name
+  if not name or not config.cmd then return end
+  local server = opts.server and opts.server(name) or {}
+  local address = server.address or notebook.uri
+  if M.refused[kind(name, notebook, address)] then return end
+
+  local project = opts.path and config.root_markers and vim.fs.root(opts.path, config.root_markers)
+  local root = project or opts.root or (opts.path and vim.fs.dirname(opts.path)) or vim.uv.cwd()
+  local session = session_for(name, root, server.settings)
+  -- An in-process server can initialize inside vim.lsp.start. Register the
+  -- notebook before the server answers the capability check.
+  local entry = { book = book, address = address }
+  session.entries[#session.entries + 1] = entry
+  book.entries[session] = entry
+  if M.sessions[session.key] then
+    if session.state == "ready" then admit(session, entry) end
+    return
+  end
+
+  M.sessions[session.key] = session
+  local own = vim.deepcopy(config)
+  own.name = session.client_name
+  own.cmd = proxy(session, config.cmd)
+  -- :lsp restart uses this config again. Reopen every notebook, including
+  -- those with no editor for Neovim to reattach.
+  local function on_init(client)
+    session.client_id, session.state = client.id, "ready"
+    for _, each in ipairs(vim.list_slice(session.entries)) do
+      admit(session, each)
+    end
+    if #session.entries == 0 then return stop(session) end
+    for uri, cell in pairs(session.cells) do
+      if cell.buf and not vim.lsp.buf_attach_client(cell.buf, client.id) then
+        cell.buf = nil
+        if not cell.held then session.cells[uri] = nil end
+      end
+    end
+  end
+  if type(own.on_init) == "table" then
+    table.insert(own.on_init --[[@as function[] ]], 1, on_init)
+  else
+    own.on_init = { on_init, own.on_init }
+  end
+  own.root_dir, own.root_markers, own.workspace_folders = root, nil, nil
+  if server.settings then own.settings = vim.tbl_deep_extend("keep", own.settings or {}, server.settings) end
+  session.client_id = vim.lsp.start(own, { attach = false, reuse_client = function() return false end })
+  if not session.client_id then
+    release(session, entry)
+    stop(session)
+  end
+end
+
 --- Open a notebook on every server the user has enabled for its filetype,
---- starting the ones not yet running.
+--- starting the ones not yet running. Neovim can restart the client with
+--- `:lsp restart` while the notebook stays open.
 --- The `on_diagnostics` callback can run during a notebook update, including
 --- for cells that have never had a buffer. Its ranges use the server's position encoding.
 ---@param notebook marimo.lsp.Notebook
@@ -324,38 +397,7 @@ Book.__index = Book
 function M.open(notebook, opts)
   local book = setmetatable({ notebook = notebook, opts = opts, entries = {} }, Book)
   for _, config in ipairs(vim.lsp.get_configs({ enabled = true, filetype = opts.filetype })) do
-    local name = config.name
-    local server = name and opts.server and opts.server(name) or {}
-    local address = server.address or notebook.uri
-    if name and config.cmd and not M.refused[kind(name, notebook, address)] then
-      local root = root_of(config, opts)
-      local key = table.concat({ name, root or "", server.settings and vim.inspect(server.settings) or "" }, "\n")
-      local session, entry = M.sessions[key], { book = book, address = address }
-      local running = session ~= nil
-      if not session then
-        session = { name = name, key = key, ready = false, closed = false, entries = {}, cells = {} }
-        M.sessions[key] = session
-      end
-      -- Before the server starts: one in this process answers at once, and
-      -- is judged by whether it takes the notebooks it was started for.
-      session.entries[#session.entries + 1] = entry
-      book.entries[session] = entry
-      if running then
-        if session.ready then admit(session, entry) end
-      else
-        local own = vim.deepcopy(config)
-        own.name = name .. M.suffix
-        own.cmd = proxy(session, config.cmd)
-        own.root_dir, own.root_markers, own.workspace_folders = root, nil, nil
-        -- What the user set themselves stays as they set it.
-        if server.settings then own.settings = vim.tbl_deep_extend("keep", own.settings or {}, server.settings) end
-        session.client_id = vim.lsp.start(own, { attach = false, reuse_client = function() return false end })
-        if not session.client_id and M.sessions[key] == session then
-          M.sessions[key] = nil
-          release(session, entry)
-        end
-      end
-    end
+    connect(book, config)
   end
   return book
 end
@@ -379,7 +421,7 @@ function Book:attach(buf, diagnostics_enabled)
     local cell = session.cells[uri] or { entry = entry }
     session.cells[uri], cell.buf = cell, buf
     cell.diagnostics_enabled = diagnostics_enabled ~= false
-    vim.lsp.buf_attach_client(buf, session.client_id)
+    if session.client_id and session.state ~= "stopped" then vim.lsp.buf_attach_client(buf, session.client_id) end
   end
 end
 
@@ -413,7 +455,7 @@ function Book:close()
         pcall(vim.lsp.buf_detach_client, cell.buf, session.client_id)
       end
     end
-    if entry.have and session.ready and not session.closed then session.rpc.notify("notebookDocument/didClose", wire.close(entry.address, entry.have.cells)) end
+    if entry.have then session.rpc.notify("notebookDocument/didClose", wire.close(entry.address, entry.have.cells)) end
     release(session, entry)
     if #session.entries == 0 then stop(session) end
   end
