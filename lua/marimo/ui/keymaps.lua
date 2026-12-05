@@ -35,7 +35,7 @@ local function help(buf)
   require("marimo.effects").show("marimo help", table.concat(lines, "\n"), false)
 end
 
-local leader_keys = { Run = "r", Output = "o", Variables = "v", Save = "s" }
+local leader_keys = { Run = "r", Output = "o", Variables = "v", Save = "s", Diagnostics = "e" }
 local run_keys = { Run = "<C-CR>", RunNext = "<S-CR>" }
 
 --- Commands and keys that work in both the notebook and a cell.
@@ -68,6 +68,7 @@ local function common(nb, buf, current)
   command("Interrupt", "Interrupt execution", function() program:dispatch(Msg.invoked_interrupt()) end)
   command("Save", "Save the notebook", function() nb:save() end)
   command("Output", "Show cell output", on_cell(function(id) program:dispatch(Msg.invoked_output(id)) end))
+  command("Diagnostics", "Show all diagnostics on this line", function() require("marimo.ui.diagnostics").open_line(nb) end)
   command("Variables", "Show variables", function() program:dispatch(Msg.invoked_variables()) end)
   command("Diff", "Show differences between the draft and host", on_cell(function(id) program:dispatch(Msg.invoked_diff(id)) end))
   command("Reload", "Reload the cell from the host (! discards a conflicting draft)", on_cell(function(id, args) program:dispatch(Msg.invoked_reload(id, args.bang)) end), { bang = true })
