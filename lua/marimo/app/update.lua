@@ -579,15 +579,9 @@ function handlers.invoked_redo(model) return step_back(model, "redo") end
 function handlers.invoked_output(model, msg)
   local result = freshness.index(model.records, model.retained)[msg.id]
   if not result then return { Cmd.notify("Select a cell") } end
-  local shown = media.render(result)
   local status = freshness.run_reason(result, Model.edits(model, msg.id)) or result.state
-  local traceback = result.failure and result.failure.traceback
-  if traceback then
-    return { Cmd.show("Out · " .. status, shown.text .. "\n\n" .. media.project(traceback).text, false) }
-  end
-  local body = shown.markdown or shown.text
-  if body == "" then body = shown.png and "‹image/png›" or "No displayed output" end
-  return { Cmd.show("Out · " .. status, body, shown.markdown ~= nil) }
+  local body, markdown = media.transcript(result.outputs, result.failure and result.failure.traceback)
+  return { Cmd.show("Out · " .. status, body, markdown) }
 end
 
 function handlers.invoked_variables(model)

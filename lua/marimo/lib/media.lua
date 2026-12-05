@@ -1,17 +1,13 @@
--- Turn a cell's result into something a text editor can show.
---
--- Only what the host protocol delivers is rendered. A media type with no
--- text form here is named, not converted by an outside tool.
+-- Choose a display representation for host media. Unknown MIME types keep
+-- their payload and use the type name as a text fallback.
 
 local html = require("marimo.lib.html")
 
 local M = {}
 
----@class marimo.Shown
+---@class marimo.Representation : marimo.protocol.Media The selected MIME representation and its text fallback.
 ---@field text string
 ---@field markdown? string Present when the output is prose.
----@field mime? string
----@field png? string Base64 PNG bytes, when the output is an image.
 
 --- Projecting HTML is the costly step, so remember it per media record.
 local cache = setmetatable({}, { __mode = "k" })
@@ -19,93 +15,53 @@ local cache = setmetatable({}, { __mode = "k" })
 --- Representations to try, best first, when a bundle offers several.
 local preferred = { "text/markdown", "image/png", "text/plain", "text/html" }
 
----@param media marimo.protocol.Media?
----@return marimo.Shown
+--- Select a representation from a MIME bundle and prepare its text fallback.
+---@param media marimo.protocol.Media
+---@return marimo.Representation
 function M.project(media)
-  if not media then return { text = "" } end
   if cache[media] then return cache[media] end
   local mime, data = media.mimetype, media.data
-  local shown ---@type marimo.Shown
-  if mime == "text/html" or mime == "text/markdown" then
-    shown = html.project(mime, data) --[[@as marimo.Shown]]
-  elseif mime == "application/vnd.marimo+mimebundle" then
+  if mime == "application/vnd.marimo+mimebundle" then
     local ok, bundle = pcall(vim.json.decode, data)
-    shown = { text = "‹" .. mime .. "›" }
-    for _, kind in ipairs(preferred) do
-      if ok and type(bundle) == "table" and type(bundle[kind]) == "string" then
-        shown = M.project({ mimetype = kind, data = bundle[kind] })
-        break
+    if ok and type(bundle) == "table" then
+      for _, kind in ipairs(preferred) do
+        if type(bundle[kind]) == "string" then
+          mime, data = kind, bundle[kind]
+          break
+        end
       end
     end
-  elseif mime == "image/png" then
-    shown = { text = "", png = (data:gsub("^data:image/png;base64,", "")) }
-  elseif mime:find("vegalite", 1, true) or mime:find("vega", 1, true) then
-    shown = { text = "‹Vega-Lite chart›" }
-  elseif vim.startswith(mime, "text/") or mime == "application/json" then
-    shown = { text = data:sub(1, html.limit) }
-  else
-    shown = { text = "‹" .. mime .. "›" }
   end
-  shown.mime = shown.mime or mime
+  local shown = { mimetype = mime, data = data, text = "‹" .. mime .. "›" } ---@type marimo.Representation
+  if mime == "text/html" or mime == "text/markdown" then
+    local prose = html.project(mime, data)
+    shown.text, shown.markdown = prose.text, prose.markdown
+  elseif mime:find("vegalite", 1, true) or mime:find("vega", 1, true) then
+    shown.text = "‹Vega-Lite chart›"
+  elseif mime == "text/plain" then
+    shown.text = data
+  elseif vim.startswith(mime, "text/") or mime == "application/json" then
+    shown.text = data:sub(1, html.limit)
+  end
   cache[media] = shown
   return shown
 end
 
-M.max_image_rows = 14
-
---- How a PNG should sit under its cell: the rows to give it, and its size
---- in pixels.
----
---- Only the height is chosen here; the terminal scales the width to keep the
---- image's shape, since only it knows how big a cell is in pixels. The height
---- is capped so the scaled width stays within `width` columns, assuming a
---- cell is at least 0.4 times as wide as it is tall.
----@param png string Base64 PNG.
----@param width integer Columns available.
----@return { png: string, rows: integer, width: integer, height: integer }? picture Nil if the data is not a PNG.
-function M.picture(png, width)
-  local ok, head = pcall(vim.base64.decode, png:sub(1, 32)) -- the first 24 bytes hold the size
-  if not ok or head:sub(2, 4) ~= "PNG" or #head < 24 then return end
-  local function int(at)
-    local a, b, c, d = head:byte(at, at + 3)
-    return ((a * 256 + b) * 256 + c) * 256 + d
-  end
-  local w, h = int(17), int(21)
-  if w == 0 or h == 0 then return end
-  local rows = math.max(1, math.min(M.max_image_rows, math.floor(width * 0.4 * h / w)))
-  return { png = png, rows = rows, width = w, height = h }
-end
-
-local function indent(text) return "    " .. text:gsub("\n", "\n    ") end
-
---- A whole result: console text, then the output, then any error.
----@param result marimo.CellResult
----@return marimo.Shown
-function M.render(result)
-  local parts = {}
-  local console_png ---@type string? The last image written to the console, as `plt.show()` does.
-  for _, entry in ipairs(result.console) do
-    local content = entry.content
-    if content.kind == "text" then
-      parts[#parts + 1] = content.text:gsub("\n$", "")
-    else
-      local media = M.project(content.media)
-      if media.text ~= "" then parts[#parts + 1] = media.text end
-      console_png = media.png or console_png
-    end
-  end
-  local console = table.concat(parts, "\n")
-  local output = M.project(result.media)
-  if output.text ~= "" then parts[#parts + 1] = output.text end
-  if result.error then parts[#parts + 1] = result.error end
-  local shown = { text = vim.trim(table.concat(parts, "\n")), mime = output.mime, png = output.png or console_png }
-  if output.markdown and output.markdown ~= "" then
-    -- Indented blocks keep console text and errors literal in a Markdown buffer.
-    shown.markdown = (console:find("%S") and indent(console) .. "\n\n" or "")
-      .. output.markdown
-      .. (result.error and "\n\n" .. indent(result.error) or "")
-  end
-  return shown
+--- Format the ordered outputs for :MarimoOutput. A traceback uses plain text.
+---@param outputs marimo.protocol.Media[]
+---@param traceback? marimo.protocol.Media
+---@return string body, boolean markdown
+function M.transcript(outputs, traceback)
+  local parts = vim.tbl_map(M.project, outputs)
+  local markdown = not traceback and vim.iter(parts):any(function(part) return part.markdown ~= nil end)
+  local lines = vim.tbl_map(function(part)
+    -- Indentation keeps console text and errors literal beside Markdown.
+    if markdown then return part.markdown or ("    " .. part.text:gsub("\n", "\n    ")) end
+    return part.text
+  end, parts)
+  local body = table.concat(lines, markdown and "\n\n" or "\n")
+  if traceback then body = body .. "\n\n" .. M.project(traceback).text end
+  return body:find("%S") and body or "No displayed output", markdown
 end
 
 return M

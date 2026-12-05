@@ -5,8 +5,6 @@
 
 local Model = require("marimo.app.model")
 local freshness = require("marimo.app.freshness")
-local markdown = require("marimo.lib.markdown")
-local media = require("marimo.lib.media")
 local text = require("marimo.lib.text")
 local uri = require("marimo.lib.uri")
 
@@ -35,13 +33,12 @@ local M = {}
 ---@field needs_run boolean The cell should run again; its frame shows it, as the cell's border does in marimo's editor.
 ---@field settling boolean That is news: the source or inputs changed, and a run may be about to replace the result.
 ---@field changed? table<integer, true> Set when another client changed the cell: the source lines that are new, by one-based number.
----@field output marimo.Chunk[][] Rows shown under the cell.
+---@field outputs marimo.protocol.Media[] Console, final value, and error in display order.
 ---@field editable boolean The cell can be opened for editing.
 ---@field input? marimo.protocol.Input A prompt the running code is waiting on.
 ---@field diagnostics marimo.Diagnostic[] Findings from the host's analysis and the cell's execution.
 ---@field served table<string, marimo.Diagnostic[]> What each language server finds wrong with it, by server.
 ---@field waiting? string Why the cell has not started, when it was asked to run and the host has not taken the run yet.
----@field image? { png: string, rows: integer, width: integer, height: integer } A PNG to draw under the text rows: the rows to give it, and its size in pixels.
 
 ---@class marimo.Frame
 ---@field lines string[]
@@ -55,9 +52,6 @@ local M = {}
 ---@field document marimo.lsp.Notebook The notebook as a language server should read it.
 ---@field python? { prefix: string, executable?: string } The Python the notebook's kernel runs in, when one is running, has said, and what it said is on this machine.
 
----@class marimo.ViewEnv What the view needs to know about the screen.
----@field width integer Display cells available for output.
-
 local signs = {
   stale = { "◌", "DiagnosticWarn" },
   ["not run"] = { "○", "Comment" },
@@ -69,31 +63,6 @@ local signs = {
 }
 
 local stale_reasons = { ["source changed"] = true, ["inputs changed"] = true, edited = true, ["previous runtime"] = true }
-
-M.plain_rows = 7
-
----@param shown marimo.Shown
----@param width integer
----@return marimo.Chunk[][]
-local function output_rows(shown, width)
-  if shown.text == "" then return shown.png and {} or { { { "  <empty>", "Comment" } } } end
-  local rows = {}
-  if shown.markdown then
-    for _, chunks in ipairs(markdown.rows(shown.markdown, width)) do
-      rows[#rows + 1] = vim.list_extend({ { "  ", "Normal" } }, chunks)
-    end
-  else
-    for _, line in ipairs(text.lines(shown.text)) do
-      if #rows == M.plain_rows then
-        rows[#rows + 1] = { { "  …  :MarimoOutput", "Comment" } }
-        break
-      end
-      rows[#rows + 1] = { { "  ", "Normal" }, { vim.fn.strcharpart(line, 0, 200), "Normal" } }
-    end
-  end
-  if #rows == 0 then rows[1] = { { "  <empty>", "Comment" } } end
-  return rows
-end
 
 --- A position the host or a language server gives, as a row and a byte
 --- column in the source as it is here. The host counts UTF-16 units, and a
@@ -307,9 +276,8 @@ local function status(model, results)
 end
 
 ---@param model marimo.Model
----@param env marimo.ViewEnv
 ---@return marimo.Frame?
-function M.view(model, env)
+function M.view(model)
   local doc = model.doc
   if not doc then return nil end
   local results = freshness.index(model.records, model.retained)
@@ -359,12 +327,6 @@ function M.view(model, env)
     elseif reason then
       state = stale_reasons[reason] and "stale" or reason
     end
-    local shown = media.render(result)
-    local output = output_rows(shown, env.width)
-    if result.input then
-      local prompt = result.input.prompt ~= "" and result.input.prompt or "input"
-      output[#output + 1] = { { "  ⌨ " .. prompt .. "  :MarimoInput", "DiagnosticInfo" } }
-    end
     frame.cells[id] = {
       sign = waiting[id] and state ~= "conflict" and signs.queued or signs[state],
       waiting = waiting[id] and (progress(model) or "waiting for kernel"):lower() or nil,
@@ -374,8 +336,7 @@ function M.view(model, env)
       needs_run = reason ~= nil and not (cell.config.disabled and reason == "inputs changed"),
       settling = state == "stale" and reason ~= "previous runtime",
       changed = model.changed[id] and text.added(text.lines(model.changed[id]), source) or nil,
-      output = output,
-      image = shown.png and media.picture(shown.png, env.width - 2) or nil,
+      outputs = result.outputs,
       editable = can_edit and cell.code ~= nil,
       input = result.input,
     }

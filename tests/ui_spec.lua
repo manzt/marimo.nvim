@@ -134,15 +134,16 @@ return {
     local function kinds() return vim.tbl_map(function(entry) return entry[1] end, log) end
 
     show(t.png(640, 480))
-    local span, picture = nb.frame.by_id.a, nb.frame.cells.a.image
+    local span = nb.frame.by_id.a
     local win = nb:window()
     local edge = vim.fn.screenpos(win, span.bottom, 1).row
     local id = log[1][2]
     t.eq({ "transmit", "place" }, kinds())
-    t.eq({ edge + 1, picture.rows }, { log[2][3].row, log[2][3].rows })
+    local rows = 14 -- the height cap for a 640 × 480 image in this window
+    t.eq({ edge + 1, rows }, { log[2][3].row, log[2][3].rows })
     t.eq(nil, log[2][4], "the whole picture, so nothing is cropped")
     -- The next cell's frame starts below the reserved rows and the gap line.
-    t.eq(edge + picture.rows + 2, vim.fn.screenpos(win, nb.frame.by_id.b.header, 1).row)
+    t.eq(edge + rows + 2, vim.fn.screenpos(win, nb.frame.by_id.b.header, 1).row)
 
     -- Redrawing with nothing moved sends the terminal nothing.
     nb:reselect()
@@ -155,7 +156,7 @@ return {
     draw()
     local info = vim.fn.getwininfo(win)[1]
     t.eq({ info.winrow, 5 }, { log[1][3].row, log[1][3].rows })
-    t.eq({ y = math.floor(480 * (picture.rows - 5) / picture.rows), h = math.floor(480 * 5 / picture.rows), w = 640 }, log[1][4], "the bottom five rows of the picture")
+    t.eq({ y = math.floor(480 * (rows - 5) / rows), h = math.floor(480 * 5 / rows), w = 640 }, log[1][4], "the bottom five rows of the picture")
 
     -- A new picture is sent and placed before the old one is removed.
     show(t.png(800, 600))
@@ -181,6 +182,49 @@ return {
     local after = log[1]
     t.eq({ before[2], before[3].row, before[3].rows }, { after[2], after[3].row, after[3].rows })
     assert(after[4].h > before[4].h)
+  end,
+
+  ["scrolling a pair of images crops each against its own output rows"] = function()
+    local images = require("marimo.ui.images")
+    local real, placements = images.terminal, {}
+    images.terminal = {
+      transmit = function() end,
+      place = function(id, at) placements[id] = at end,
+      delete = function(id) placements[id] = nil end,
+    }
+    images.supported = true
+    local ok, err = pcall(function()
+      local program = attach()
+      local png = { mimetype = "image/png", data = t.png(500, 80) }
+      local bundle = { mimetype = "application/vnd.marimo+mimebundle", data = vim.json.encode({ ["image/png"] = "data:image/png;base64," .. png.data }) }
+      local events = t.result("a", "x = 1", bundle)
+      events[#events + 1] = t.event("console", { id = "plot", execution_id = "e-a", seq = 0, content = { kind = "media", media = png } })
+      events[#events + 1] = t.event("console", { id = "text", execution_id = "e-a", seq = 1, content = { kind = "text", stream = "stdout", text = "between" } })
+      program:dispatch(Msg.received_events(events))
+      program:render()
+      local nb = program.ui
+      images.sync(nb)
+      local ids = vim.tbl_keys(placements)
+      table.sort(ids, function(a, b) return placements[a].row < placements[b].row end)
+      local first, second = unpack(ids)
+      local height = placements[first].total
+      t.eq(height + 1, placements[second].row - placements[first].row, "identical PNGs have separate placements")
+
+      local gap = nb.frame.by_id.a.last
+      api.nvim_win_set_cursor(nb:window(), { gap, 0 })
+      vim.fn.winrestview({ topline = gap, topfill = height + 2 })
+      vim.cmd.redraw()
+      images.sync(nb)
+      t.eq({ height - 1, 1, 0, height }, { placements[first].skip, placements[first].rows, placements[second].skip, placements[second].rows })
+
+      vim.fn.winrestview({ topline = gap, topfill = height })
+      vim.cmd.redraw()
+      images.sync(nb)
+      t.eq(nil, placements[first])
+      t.eq(height, placements[second].rows)
+    end)
+    images.terminal, images.supported = real, false
+    assert(ok, err)
   end,
 
   ["a redraw places the image and an unfocused hover hides it until dismissed"] = function()

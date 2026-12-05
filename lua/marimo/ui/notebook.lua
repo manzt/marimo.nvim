@@ -9,6 +9,7 @@ local Msg = require("marimo.app.msg")
 local diagnostics = require("marimo.ui.diagnostics")
 local editor = require("marimo.ui.editor")
 local images = require("marimo.ui.images")
+local output = require("marimo.ui.output")
 local jumps = require("marimo.ui.jumps")
 local lsp = require("marimo.ui.lsp")
 local keymaps = require("marimo.ui.keymaps")
@@ -74,6 +75,7 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 ---@field frame? marimo.Frame The frame the buffer currently shows.
 ---@field selected? string The cell the user is on; its frame is highlighted.
 ---@field pause? uv.uv_timer_t Fires when the user stops editing for a moment.
+---@field output_layout table<string, marimo.ui.OutputLayout> Screen layout for each cell in the current frame.
 ---@field editors table<string, marimo.ui.Editor> Cell buffers, by cell id.
 ---@field served? marimo.ui.Served The notebook as its language servers have it.
 ---@field away? marimo.ui.Away A jump out of a cell took the notebook from its window. It stays attached until it is shown again.
@@ -355,6 +357,8 @@ api.nvim_set_decoration_provider(edges, {
 --- Reserve the left margin and place each cell's sign and output.
 ---@param frame marimo.Frame
 function Notebook:decorate(frame)
+  local width = self:width()
+  self.output_layout = {}
   api.nvim_buf_clear_namespace(self.buf, marks, 0, -1)
   for _, span in ipairs(frame.spans) do
     local cell = frame.cells[span.id]
@@ -369,9 +373,9 @@ function Notebook:decorate(frame)
       -- Leave the sign column on every source line available for diagnostics.
       api.nvim_buf_set_extmark(self.buf, marks, span.header - 1, 0, { sign_text = cell.sign[1], sign_hl_group = cell.sign[2], priority = 15 })
     end
-    local rows = cell.output
-    if cell.image then rows = vim.list_extend(vim.list_slice(rows), images.rows(cell.image)) end
-    api.nvim_buf_set_extmark(self.buf, marks, span.bottom - 1, 0, { virt_lines = rows })
+    local layout = output.layout(cell, width)
+    self.output_layout[span.id] = layout
+    api.nvim_buf_set_extmark(self.buf, marks, span.bottom - 1, 0, { virt_lines = layout.rows })
   end
 end
 
