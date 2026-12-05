@@ -17,8 +17,4 @@ return {
   ["different inserts at one position conflict"] = function()
     t.eq(nil, text.merge("a\nb", "a\nmine\nb", "a\ntheirs\nb"))
   end,
-
-  ["a row follows its line across an insert above it"] = function()
-    t.eq(3, text.translate(1, { "a", "b" }, { "new", "new", "a", "b" }))
-  end,
 }

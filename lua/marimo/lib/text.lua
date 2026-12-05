@@ -91,14 +91,13 @@ function M.merge(original, ours, theirs)
   return table.concat(base, "\n")
 end
 
---- Where a zero-based row of `before` lands in `after`.
+--- Where a zero-based row lands after applying the hunks from `M.hunks`.
 ---@param row integer
----@param before string[]
----@param after string[]
+---@param hunks marimo.Hunk[]
 ---@return integer
-function M.translate(row, before, after)
+function M.translate(row, hunks)
   local delta = 0
-  for _, hunk in ipairs(M.hunks(before, after)) do
+  for _, hunk in ipairs(hunks) do
     if row < hunk.start then break end
     if row < hunk.stop then return hunk.start + delta + math.min(row - hunk.start, math.max(0, #hunk.lines - 1)) end
     delta = delta + #hunk.lines - (hunk.stop - hunk.start)

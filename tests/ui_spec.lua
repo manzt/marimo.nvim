@@ -443,6 +443,25 @@ return {
     t.eq({}, vim.diagnostic.get(program.ui.buf))
   end,
 
+  ["line diagnostics in the overview include every message owned by a visible cell"] = function()
+    local nb = attach().ui
+    local parent = api.nvim_get_current_win()
+    keys("j<CR>")
+    vim.cmd.split()
+    vim.diagnostic.set(api.nvim_create_namespace("test.cell-diagnostics"), nb.editors.b.buf, {
+      { lnum = 1, col = 0, message = "First finding" },
+      { lnum = 1, col = 4, message = "Second finding with details\non a second line" },
+    })
+    api.nvim_set_current_win(parent)
+    api.nvim_win_set_cursor(parent, { nb.frame.by_id.b.first + 1, 0 })
+    vim.cmd.MarimoDiagnostics()
+    local popup = api.nvim_win_get_buf(vim.b.lsp_floating_preview)
+    local shown = table.concat(api.nvim_buf_get_lines(popup, 0, -1, false), "\n")
+    for _, part in ipairs({ "First finding", "Second finding with details", "on a second line" }) do
+      assert(shown:find(part, 1, true), shown)
+    end
+  end,
+
   ["a stale cell's frame takes the stale colour, fainter when unfocused, once that has lasted"] = function()
     local notebook = require("marimo.ui.notebook")
     local delay = notebook.stale_delay_ms

@@ -229,6 +229,32 @@ return {
     t.eq({ 0, 0, 0, 13 }, { a[1].lnum, a[1].col, a[1].end_lnum, a[1].end_col })
   end,
 
+  ["host diagnostic ranges follow draft lines until the next analysis"] = function()
+    local model = t.live()
+    local function report(etag, line)
+      local range = { start = { line = line, character = 0 }, ["end"] = { line = line, character = 1 } }
+      local item = { kind = "test", message = "Unresolved name", severity = "error", source = "marimo", range = range }
+      update(model, Msg.received_events({ t.event("analysis", { notebook_id = "n1", document_etag = etag, cells = { b = { diagnostics = { item } } } }) }))
+    end
+    local function position()
+      local d = view(model, { width = 60 }).cells.b.diagnostics[1]
+      return { d.lnum, d.end_lnum, d.end_col }
+    end
+    report("d1", 1)
+    update(model, Msg.opened_editor("b"))
+    local code = "# comment\ny = x + 1\ny"
+    update(model, Msg.changed_draft("b", code))
+    t.eq({ 2, 2, 1 }, position(), "inserting a line moves the finding before the host sees the edit")
+    update(model, Msg.received_events({ t.event("cell", t.cell("b", code, 2)), t.event("document", t.document({ "a", "b" }, 2)) }))
+    t.eq({ 2, 2, 1 }, position(), "accepting the edit does not change which source was analyzed")
+    report("d2", 2)
+    t.eq({ 2, 2, 1 }, position(), "the fresh range is already in the new coordinates")
+    update(model, Msg.changed_draft("b", "y"))
+    t.eq({ 0, 0, 1 }, position(), "deleting lines moves the finding back up")
+    report("d1", 1)
+    t.eq({ 0, 0, 0 }, position(), "a replay without matching source places the message on the cell")
+  end,
+
   ["a language server is given every cell's text as it is here, each cell after the cells it depends on"] = function()
     local model = t.live()
     update(model, Msg.received_events({ t.event("cell", t.cell("c", "w = y", 1)), t.event("document", t.document({ "a", "b", "c" }, 2)) }))

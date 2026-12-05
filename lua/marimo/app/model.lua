@@ -64,6 +64,7 @@ local M = {}
 ---@field undo marimo.Step[][] What takes back each change the user made to the notebook's cells, latest last.
 ---@field redo marimo.Step[][] What makes again each change the user took back.
 ---@field analysis? marimo.protocol.Analysis What the host makes of the code: each cell's names, its dependencies and its diagnostics, for the revision it names. Nil on a host that does not publish it.
+---@field analyzed_source table<string, string> Source at the reported document revision for cells with host diagnostics.
 ---@field language_servers boolean Cells are given to language servers, so the kernel is asked which Python it runs in.
 ---@field environment? marimo.Environment The Python a kernel runs in, once that kernel has been asked.
 ---@field python_notice? string Why the kernel's Python cannot be read from this machine, as the user was last told.
@@ -90,6 +91,7 @@ function M.new(book, opts)
     live_edit = opts.live_edit,
     language_servers = opts.language_servers,
     served = {},
+    analyzed_source = {},
     owns_host = opts.owns_host,
     decisions = vim.deepcopy(opts.decisions),
     phase = "connecting",

@@ -44,7 +44,7 @@ local function write(cell, code)
   local cursors = {}
   for _, win in ipairs(vim.fn.win_findbuf(cell.buf)) do
     local pos = api.nvim_win_get_cursor(win)
-    local row = math.max(1, math.min(#new, 1 + text.translate(pos[1] - 1, old, new)))
+    local row = math.max(1, math.min(#new, 1 + text.translate(pos[1] - 1, hunks)))
     cursors[win] = { row, math.min(#new[row], pos[2]) }
   end
   cell.applying = true
@@ -88,26 +88,24 @@ local function neighbor(nb, id, step)
 end
 
 --- Where the editor window sits: over the cell's source rows.
----@param nb marimo.ui.Notebook
----@param id string
 ---@param parent integer
----@return table? config
-local function geometry(nb, id, parent)
-  local anchor = nb:anchor(id)
-  if not anchor then return end
+---@param span marimo.Span
+---@param buf integer Cell buffer.
+---@return table config
+local function geometry(parent, span, buf)
   local info = vim.fn.getwininfo(parent)[1]
-  local screen = vim.fn.screenpos(parent, anchor[1] + 1, 1)
+  local screen = vim.fn.screenpos(parent, span.first, 1)
   local available = info.height
   if screen.row > 0 then available = info.winrow + info.height - screen.row end
   return {
     relative = "win",
     win = parent,
-    bufpos = anchor,
+    bufpos = { span.first - 1, 0 },
     row = 0,
     col = 2,
     anchor = "NW",
     width = math.max(1, info.width - info.textoff - 3),
-    height = math.min(api.nvim_buf_line_count(nb.editors[id].buf), math.max(1, available)),
+    height = math.min(api.nvim_buf_line_count(buf), math.max(1, available)),
   }
 end
 
@@ -179,8 +177,7 @@ function M.position(nb)
     nb:reveal(float.parent, span)
     float.lines, float.parent_height, float.first = #span.lines, height, span.first
   end
-  local config = geometry(nb, float.id, float.parent)
-  if not config then return M.close(nb) end
+  local config = geometry(float.parent, span, nb.editors[float.id].buf)
   if not vim.deep_equal(float.geometry, config) then
     api.nvim_win_set_config(float.win, config)
     float.geometry = config
@@ -299,8 +296,7 @@ local function show(nb, frame, id)
   end)
   nb:reveal(parent, span)
   local cell = nb.editors[id] or create(nb, id, draft.text)
-  local config = geometry(nb, id, parent)
-  if not config then return end
+  local config = geometry(parent, span, cell.buf)
   local win
   if float then
     win = float.win

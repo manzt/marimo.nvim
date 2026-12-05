@@ -24,6 +24,24 @@ local severities = {
   hint = vim.diagnostic.severity.HINT,
 }
 
+--- Show every diagnostic on the source line under the cursor. In the overview,
+--- read from the cell buffer when it owns the diagnostics for this line.
+---@param nb marimo.ui.Notebook
+function M.open_line(nb)
+  local buf = api.nvim_get_current_buf()
+  local row = api.nvim_win_get_cursor(0)[1]
+  if buf == nb.buf then
+    local span = nb:at(row)
+    if not span then return end
+    row = math.max(span.first, row)
+    local cell = nb.editors[span.id]
+    if cell and vim.fn.bufwinid(cell.buf) ~= -1 then
+      buf, row = cell.buf, row - span.first + 1
+    end
+  end
+  vim.diagnostic.open_float({ bufnr = buf, pos = row - 1, scope = "line" })
+end
+
 --- Update notebook and cell buffer diagnostics for the current tab.
 ---@param nb marimo.ui.Notebook
 ---@param frame marimo.Frame
