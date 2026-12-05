@@ -134,15 +134,16 @@ return {
     local function kinds() return vim.tbl_map(function(entry) return entry[1] end, log) end
 
     show(t.png(640, 480))
-    local span, picture = nb.frame.by_id.a, nb.frame.cells.a.pictures[1]
+    local span = nb.frame.by_id.a
     local win = nb:window()
     local edge = vim.fn.screenpos(win, span.bottom, 1).row
     local id = log[1][2]
     t.eq({ "transmit", "place" }, kinds())
-    t.eq({ edge + 1, picture.rows }, { log[2][3].row, log[2][3].rows })
+    local rows = 14 -- the height cap for a 640 × 480 image in this window
+    t.eq({ edge + 1, rows }, { log[2][3].row, log[2][3].rows })
     t.eq(nil, log[2][4], "the whole picture, so nothing is cropped")
     -- The next cell's frame starts below the reserved rows and the gap line.
-    t.eq(edge + picture.rows + 2, vim.fn.screenpos(win, nb.frame.by_id.b.header, 1).row)
+    t.eq(edge + rows + 2, vim.fn.screenpos(win, nb.frame.by_id.b.header, 1).row)
 
     -- Redrawing with nothing moved sends the terminal nothing.
     nb:reselect()
@@ -155,7 +156,7 @@ return {
     draw()
     local info = vim.fn.getwininfo(win)[1]
     t.eq({ info.winrow, 5 }, { log[1][3].row, log[1][3].rows })
-    t.eq({ y = math.floor(480 * (picture.rows - 5) / picture.rows), h = math.floor(480 * 5 / picture.rows), w = 640 }, log[1][4], "the bottom five rows of the picture")
+    t.eq({ y = math.floor(480 * (rows - 5) / rows), h = math.floor(480 * 5 / rows), w = 640 }, log[1][4], "the bottom five rows of the picture")
 
     -- A new picture is sent and placed before the old one is removed.
     show(t.png(800, 600))
@@ -195,7 +196,8 @@ return {
     local ok, err = pcall(function()
       local program = attach()
       local png = { mimetype = "image/png", data = t.png(500, 80) }
-      local events = t.result("a", "x = 1", png)
+      local bundle = { mimetype = "application/vnd.marimo+mimebundle", data = vim.json.encode({ ["image/png"] = "data:image/png;base64," .. png.data }) }
+      local events = t.result("a", "x = 1", bundle)
       events[#events + 1] = t.event("console", { id = "plot", execution_id = "e-a", seq = 0, content = { kind = "media", media = png } })
       events[#events + 1] = t.event("console", { id = "text", execution_id = "e-a", seq = 1, content = { kind = "text", stream = "stdout", text = "between" } })
       program:dispatch(Msg.received_events(events))

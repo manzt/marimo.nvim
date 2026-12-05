@@ -75,7 +75,7 @@ end
 --- Draw the model now.
 function Program:render()
   if self.stopped then return end
-  local frame = view(self.model, { width = self.ui:width(), inline_images = require("marimo.ui.images").enabled() })
+  local frame = view(self.model)
   if frame then self.ui:draw(frame) end
 end
 

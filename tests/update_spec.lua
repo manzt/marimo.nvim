@@ -45,7 +45,7 @@ return {
   ["a snapshot makes the notebook live and drawable"] = function()
     local model = t.live()
     t.eq("live", model.phase)
-    local frame = view(model, { width = 40 })
+    local frame = view(model)
     t.eq({ "a", "b" }, vim.tbl_map(function(span) return span.id end, frame.spans))
     t.eq({ "", "x = 1", "", "", "", "y = x + 1", "y", "", "", "" }, frame.lines)
   end,
@@ -54,26 +54,15 @@ return {
     local model = t.live()
     edit(model, "x = 2")
     local before = vim.deepcopy(model)
-    view(model, { width = 40 })
+    view(model)
     t.eq(before, model)
-  end,
-
-  ["a figure is an image sized to fit, not text"] = function()
-    local model = t.live()
-    local figure = { mimetype = "application/vnd.marimo+mimebundle", data = vim.json.encode({ ["image/png"] = "data:image/png;base64," .. t.png(640, 480) }) }
-    update(model, Msg.received_events(t.result("a", "x = 1", figure)))
-    local cell = view(model, { width = 62, inline_images = true }).cells.a
-    t.eq(14, #cell.output, "reserve the image rows")
-    t.eq({ png = t.png(640, 480), offset = 0, rows = 14, width = 640, height = 480 }, cell.pictures[1])
-    t.eq(3, view(model, { width = 12, inline_images = true }).cells.a.pictures[1].rows, "fewer rows where the scaled width would not fit")
-    t.eq("‹image/png›", update(model, Msg.invoked_output("a"))[1].text)
   end,
 
   ["a cell keeps showing its last result while it runs again"] = function()
     local model = t.live()
     local old, new = { mimetype = "image/png", data = t.png(640, 480) }, { mimetype = "image/png", data = t.png(800, 600) }
     update(model, Msg.received_events(t.result("a", "x = 1", old)))
-    local function shown() return view(model, { width = 62, inline_images = true }).cells.a end
+    local function shown() return view(model).cells.a end
 
     -- The host removes the old output and execution before the new one starts.
     update(model, Msg.received_events({
@@ -81,11 +70,11 @@ return {
       { name = "execution.removed", data = { id = "e-a" } },
       t.event("execution", { id = "e2", cell_id = "a", runtime_id = "r1", code_fingerprint = "fp:x = 1", created_at = "2", state = { status = "running" } }),
     }))
-    t.eq({ old.data, "…" }, { shown().pictures[1].png, shown().sign[1] }, "the old picture stays, marked as running")
+    t.eq({ { old }, "…" }, { shown().outputs, shown().sign[1] }, "the old picture stays, marked as running")
 
     -- The new execution shows something, and that takes over at once.
     update(model, Msg.received_events({ t.event("output", { id = "o2", execution_id = "e2", media = new }) }))
-    t.eq(new.data, shown().pictures[1].png)
+    t.eq({ new }, shown().outputs)
 
     -- A later run that shows nothing ends with nothing shown.
     update(model, Msg.received_events({
@@ -94,26 +83,23 @@ return {
       { name = "execution.removed", data = { id = "e2" } },
       t.event("execution", { id = "e3", cell_id = "a", runtime_id = "r1", code_fingerprint = "fp:x = 1", created_at = "3", state = { status = "completed", outcome = { kind = "succeeded" }, depends_on = {} } }),
     }))
-    t.eq(nil, shown().pictures[1])
+    t.eq({}, shown().outputs)
   end,
 
-  ["console images, text and the final output keep their order"] = function()
+  ["console media, text and the final value retain their MIME types and order"] = function()
     local model = t.live()
-    local first = { mimetype = "image/png", data = t.png(640, 120) }
-    local last = { mimetype = "image/png", data = t.png(640, 240) }
-    local events = t.result("a", "x = 1", last)
+    local plot = { mimetype = "application/vnd.marimo+mimebundle", data = vim.json.encode({ ["image/png"] = t.png(640, 120), ["text/plain"] = "Plot" }) }
+    local custom = { mimetype = "application/x-example", data = "opaque payload" }
+    local final = { mimetype = "text/markdown", data = "**Done**" }
+    local events = t.result("a", "x = 1", final)
+    events[#events + 1] = t.event("console", { id = "custom", execution_id = "e-a", seq = 2, content = { kind = "media", media = custom } })
     events[#events + 1] = t.event("console", { id = "caption", execution_id = "e-a", seq = 1, content = { kind = "text", stream = "stdout", text = "between\n" } })
-    events[#events + 1] = t.event("console", { id = "plot", execution_id = "e-a", seq = 0, content = { kind = "media", media = first } })
+    events[#events + 1] = t.event("console", { id = "plot", execution_id = "e-a", seq = 0, content = { kind = "media", media = plot } })
     update(model, Msg.received_events(events))
-    local cell = view(model, { width = 62, inline_images = true }).cells.a
-    local a, b = unpack(cell.pictures)
-    t.eq({ first.data, last.data, 0, a.rows + 1 }, { a.png, b.png, a.offset, b.offset })
-    t.eq("between", cell.output[a.rows + 1][2][1])
-    t.eq(a.rows + 1 + b.rows, #cell.output)
-
-    local fallback = view(model, { width = 62 }).cells.a.output
-    t.eq({ "  ‹image›  :MarimoOpen", "between", "  ‹image›  :MarimoOpen" }, { fallback[1][1][1], fallback[2][2][1], fallback[3][1][1] })
-    t.eq("‹image/png›\nbetween\n‹image/png›", update(model, Msg.invoked_output("a"))[1].text)
+    t.eq({ plot, { mimetype = "text/plain", data = "between" }, custom, final }, view(model).cells.a.outputs)
+    local out = update(model, Msg.invoked_output("a"))[1]
+    t.eq(true, out.markdown)
+    t.eq("    ‹image/png›\n\n    between\n\n    ‹application/x-example›\n\n**Done**", out.text)
   end,
 
   ["a pause sends the edited cell against the version it was based on"] = function()
@@ -165,7 +151,7 @@ return {
 
   ["a cell asked to run says why it has not started, and the notebook's status follows its kernel"] = function()
     local model = t.live()
-    local function seen() local frame = view(model, { width = 60 }) return { frame.status, frame.cells.a.waiting, frame.cells.a.sign and frame.cells.a.sign[1], frame.cells.b.waiting } end
+    local function seen() local frame = view(model) return { frame.status, frame.cells.a.waiting, frame.cells.a.sign and frame.cells.a.sign[1], frame.cells.b.waiting } end
     t.eq({ "○ no kernel", nil, "○" }, seen())
     local run = update(model, Msg.invoked_run_cell("a", false))[1]
     local start = update(model, run.reply(problem("no-runtime")))[1]
@@ -217,10 +203,10 @@ return {
         cells[id] = { defs = {}, refs = {}, parents = {}, diagnostics = found[id] or {} }
       end
       update(model, Msg.received_events({ t.event("analysis", { notebook_id = "n1", document_etag = "d1", cells = cells }) }))
-      local frame = view(model, { width = 60 })
+      local frame = view(model)
       return frame.cells.a.diagnostics, frame.cells.b.diagnostics
     end
-    t.eq({ {}, {} }, { view(model, { width = 60 }).cells.a.diagnostics, view(model, { width = 60 }).cells.b.diagnostics }, "none without an analysis")
+    t.eq({ {}, {} }, { view(model).cells.a.diagnostics, view(model).cells.b.diagnostics }, "none without an analysis")
     -- As marimo 0.26 sends them: a finding lists every cell it involves, itself too,
     -- and a cycle has no place in the code and names cells by id in what it says.
     local twice = { { cell_id = "a", message = "Defines x", range = at(0, 0, 1) }, { cell_id = "b", message = "Defines x", range = at(1, 0, 1) } }
@@ -248,7 +234,7 @@ return {
       update(model, Msg.received_events({ t.event("analysis", { notebook_id = "n1", document_etag = etag, cells = { b = { diagnostics = { item } } } }) }))
     end
     local function position()
-      local d = view(model, { width = 60 }).cells.b.diagnostics[1]
+      local d = view(model).cells.b.diagnostics[1]
       return { d.lnum, d.end_lnum, d.end_col }
     end
     report("d1", 1)
@@ -269,7 +255,7 @@ return {
   ["a language server is given every cell's text as it is here, each cell after the cells it depends on"] = function()
     local model = t.live()
     update(model, Msg.received_events({ t.event("cell", t.cell("c", "w = y", 1)), t.event("document", t.document({ "a", "b", "c" }, 2)) }))
-    local function read() return vim.tbl_map(function(cell) return cell.uri:match("([^/]+)%.py$") end, view(model, { width = 60 }).document.cells) end
+    local function read() return vim.tbl_map(function(cell) return cell.uri:match("([^/]+)%.py$") end, view(model).document.cells) end
     local function analysed(parents)
       local cells = {}
       for id, of in pairs(parents) do
@@ -284,13 +270,13 @@ return {
     t.eq({ "b", "a", "c" }, read(), "a cycle has no order; every cell is still there, once")
     analysed({ a = { "gone", "c" } })
     t.eq({ "c", "a", "b" }, read(), "a cell the analysis does not know keeps its place")
-    local document = view(model, { width = 60 }).document
+    local document = view(model).document
     t.eq({ "marimo://host.json/n1", "marimo-notebook", "marimo://host.json/n1/cell/c.py", "python", "w = y" }, { document.uri, document.type, document.cells[1].uri, document.cells[1].language, document.cells[1].text })
     update(model, Msg.opened_editor("c"))
     update(model, Msg.changed_draft("c", "w = y + 1"))
-    t.eq("w = y + 1", view(model, { width = 60 }).document.cells[1].text, "a draft is the cell's text")
+    t.eq("w = y + 1", view(model).document.cells[1].text, "a draft is the cell's text")
     model.book = vim.tbl_extend("force", model.book, { file = "/work/demo.py" })
-    t.eq("file:///work/demo.py", view(model, { width = 60 }).document.uri, "named for the file, where a server looks for the project")
+    t.eq("file:///work/demo.py", view(model).document.uri, "named for the file, where a server looks for the project")
   end,
 
   ["what a language server says of a cell is placed in the cell's source, by what the server counts in"] = function()
@@ -300,15 +286,15 @@ return {
     -- `nope` starts after 12 UTF-16 units, 11 code points, 16 bytes.
     update(model, Msg.diagnosed_cell("sixteen", "a", { { range = range(0, 15, 0, 19), severity = 1, message = "unknown name", code = "E1", source = "S" } }, "utf-16"))
     update(model, Msg.diagnosed_cell("thirty-two", "a", { { range = range(0, 14, 0, 18), severity = 2, message = { kind = "markdown", value = "unknown *name*" } }, { range = range(7, 0, 7, 3), message = "past the end" } }, "utf-32"))
-    local served = view(model, { width = 60 }).cells.a.served
+    local served = view(model).cells.a.served
     t.eq({ { lnum = 0, col = 18, end_lnum = 0, end_col = 22, severity = "error", message = "unknown name", source = "S", code = "E1" } }, served.sixteen)
     t.eq({ 18, 22, "warning", "unknown *name*", "thirty-two" }, { served["thirty-two"][1].col, served["thirty-two"][1].end_col, served["thirty-two"][1].severity, served["thirty-two"][1].message, served["thirty-two"][1].source })
     t.eq({ 0, "error" }, { served["thirty-two"][2].lnum, served["thirty-two"][2].severity }, "kept inside the text, and an error when the server does not say")
     -- A server says of the whole cell each time, and nothing is nothing.
     update(model, Msg.diagnosed_cell("sixteen", "a", {}, "utf-16"))
-    t.eq(nil, view(model, { width = 60 }).cells.a.served.sixteen)
+    t.eq(nil, view(model).cells.a.served.sixteen)
     update(model, Msg.restarted_servers())
-    t.eq({}, view(model, { width = 60 }).cells.a.served)
+    t.eq({}, view(model).cells.a.served)
   end,
 
   ["a kernel that becomes ready is asked which Python it runs in, once, and its answer is read from its console"] = function()
@@ -329,29 +315,29 @@ return {
     t.eq(1, asks(cmds))
     t.eq(true, cmds[#cmds].body.code:find("sys.prefix", 1, true) ~= nil)
     t.eq(0, asks(update(model, Msg.received_events({ runtime("k1", "ready", "1") }))), "once")
-    t.eq(nil, view(model, { width = 60 }).python, "unknown until it answers")
+    t.eq(nil, view(model).python, "unknown until it answers")
     local answer = 'marimo.nvim:environment:{"prefix": "/envs/k1", "executable": "/envs/k1/bin/python", "host": "box"}\n'
     t.eq({}, update(model, Msg.received_events(says("k1", "a", answer))), "a cell that prints the same words is not the answer")
     -- It names a path. Whether that is a path on this machine is looked for, once.
     local look = update(model, Msg.received_events(says("k1", nil, answer)))
     t.eq({ 1, "locate", "/envs/k1" }, { #look, look[1].type, look[1].path })
     t.eq({}, update(model, Msg.received_events({ runtime("k1", "ready", "1") })))
-    t.eq(nil, view(model, { width = 60 }).python, "not a Python a server here can read until it is found here")
+    t.eq(nil, view(model).python, "not a Python a server here can read until it is found here")
     t.eq({}, update(model, look[1].reply("box", true)))
-    t.eq({ prefix = "/envs/k1", executable = "/envs/k1/bin/python" }, view(model, { width = 60 }).python)
+    t.eq({ prefix = "/envs/k1", executable = "/envs/k1/bin/python" }, view(model).python)
     -- Another kernel takes its place: its Python is not known until it has been asked.
     t.eq(1, asks(update(model, Msg.received_events({ runtime("k2", "ready", "2") }))))
-    t.eq(nil, view(model, { width = 60 }).python)
+    t.eq(nil, view(model).python)
     -- This one runs on another machine, where the same path is another directory or none.
     look = update(model, Msg.received_events(says("k2", nil, 'marimo.nvim:environment:{"prefix": "/envs/k2", "host": "elsewhere"}\n')))
     local told = update(model, look[1].reply("box", true))
     t.eq({ 1, "notify", true }, { #told, told[1].type, told[1].text:find("another machine (elsewhere)", 1, true) ~= nil })
-    t.eq(nil, view(model, { width = 60 }).python, "servers are left to find a Python themselves")
+    t.eq(nil, view(model).python, "servers are left to find a Python themselves")
     -- And this one names a path that is not here.
     update(model, Msg.received_events({ runtime("k3", "ready", "3") }))
     look = update(model, Msg.received_events(says("k3", nil, 'marimo.nvim:environment:{"prefix": "/envs/k3", "host": "box"}\n')))
     told = update(model, look[1].reply("box", false))
-    t.eq({ true, nil }, { told[1].text:find("/envs/k3", 1, true) ~= nil, view(model, { width = 60 }).python })
+    t.eq({ true, nil }, { told[1].text:find("/envs/k3", 1, true) ~= nil, view(model).python })
     -- The user is told why once, not for every kernel.
     update(model, Msg.received_events({ runtime("k4", "ready", "4") }))
     look = update(model, Msg.received_events(says("k4", nil, 'marimo.nvim:environment:{"prefix": "/envs/k3", "host": "box"}\n')))
@@ -486,20 +472,20 @@ return {
     local function cell_event(cell, request_id) return { name = "cell", data = { cell = cell, request_id = request_id } } end
     update(model, Msg.received_events({ cell_event(t.cell("b", "y = x + 100\ny", 2), "them-1") }))
     update(model, Msg.received_events({ cell_event(t.cell("b", "y = x + 100\ny\nprint(y)", 3), "them-2") }))
-    local cells = view(model, { width = 40 }).cells
+    local cells = view(model).cells
     t.eq({ nil, { [1] = true, [3] = true } }, { cells.a.changed, cells.b.changed }, "against the source the user last saw")
     update(model, Msg.received_events({ cell_event(t.cell("a", "x = 2", 2), "me-7") }))
-    t.eq(nil, view(model, { width = 40 }).cells.a.changed, "our own change is not marked")
+    t.eq(nil, view(model).cells.a.changed, "our own change is not marked")
     update(model, Msg.received_events({ cell_event(t.cell("new", "z = 1", 1), "them-3"), t.event("document", t.document({ "a", "b", "new" }, 4)) }))
-    t.eq({ [1] = true }, view(model, { width = 40 }).cells.new.changed, "a cell another client added is")
+    t.eq({ [1] = true }, view(model).cells.new.changed, "a cell another client added is")
     update(model, Msg.left_cell("b"))
-    t.eq(nil, view(model, { width = 40 }).cells.b.changed)
+    t.eq(nil, view(model).cells.b.changed)
   end,
 
   ["a new cell needs a run from the first keystroke, and still does once the host has the text"] = function()
     local model = t.live()
     update(model, Msg.received_events({ t.event("cell", t.cell("new", "", 1)), t.event("document", t.document({ "a", "b", "new" }, 2)) }))
-    local function shown() return view(model, { width = 40 }).cells.new end
+    local function shown() return view(model).cells.new end
     t.eq({ false, nil }, { shown().needs_run, shown().sign }, "empty: nothing to run")
     update(model, Msg.opened_editor("new"))
     update(model, Msg.changed_draft("new", "z = 1"))
@@ -526,7 +512,7 @@ return {
     local cmds = update(model, Msg.invoked_save())
     t.eq({ "request", "notify" }, kinds(cmds))
     t.eq({ "notebook.save", "error" }, { cmds[1].op, cmds[2].level })
-    t.eq(true, view(model, { width = 40 }).modified, "the draft is still unsaved")
+    t.eq(true, view(model).modified, "the draft is still unsaved")
   end,
 
   ["a cell in conflict is not run, and the others are"] = function()
@@ -678,7 +664,7 @@ return {
     local model = t.live()
     local move = update(model, Msg.invoked_move_cell("a", 1))[1]
     update(model, move.reply(ok({ document = t.document({ "b", "a" }, 2, false), cells = {} })))
-    t.eq({ true, true }, { view(model, { width = 40 }).modified, Model.unsaved(model) })
+    t.eq({ true, true }, { view(model).modified, Model.unsaved(model) })
   end,
 
   ["a new change to the cells forgets what was undone"] = function()

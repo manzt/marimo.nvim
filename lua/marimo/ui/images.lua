@@ -115,6 +115,38 @@ end
 ---@return boolean
 function M.enabled() return M.supported == true and require("marimo.config").options.inline_images end
 
+---@class marimo.Picture
+---@field png string Base64 PNG bytes.
+---@field width integer Width in pixels.
+---@field height integer Height in pixels.
+---@field rows integer Height in terminal rows.
+---@field offset integer Number of output rows before the image.
+
+--- How a PNG should sit under its cell: the rows to give it, and its size
+--- in pixels.
+---
+--- Only the height is chosen here; the terminal scales the width to keep the
+--- image's shape, since only it knows how big a cell is in pixels. The height
+--- is capped so the scaled width stays within `width` columns, assuming a
+--- cell is at least 0.4 times as wide as it is tall.
+---@param png string Base64 PNG.
+---@param width integer Columns available.
+---@param offset integer Number of output rows before the image.
+---@return marimo.Picture? picture Nil if the data is not a PNG.
+function M.picture(png, width, offset)
+  png = png:gsub("^data:image/png;base64,", "")
+  local ok, head = pcall(vim.base64.decode, png:sub(1, 32)) -- the first 24 bytes hold the size
+  if not ok or head:sub(2, 4) ~= "PNG" or #head < 24 then return end
+  local function int(at)
+    local a, b, c, d = head:byte(at, at + 3)
+    return ((a * 256 + b) * 256 + c) * 256 + d
+  end
+  local w, h = int(17), int(21)
+  if w == 0 or h == 0 then return end
+  local rows = math.max(1, math.min(14, math.floor(width * 0.4 * h / w)))
+  return { png = png, rows = rows, width = w, height = h, offset = offset }
+end
+
 --- Images on screen, keyed by cell id and picture number within the cell.
 ---@type table<marimo.ui.Notebook, table<string, marimo.ui.Image>>
 local shown = setmetatable({}, { __mode = "k" })
@@ -188,9 +220,9 @@ function M.sync(nb)
   if not frame or not win or api.nvim_win_get_tabpage(win) ~= api.nvim_get_current_tabpage() then return M.clear(nb) end
   local previous, visible = shown[nb] or {}, {}
   for _, span in ipairs(frame.spans) do
-    local cell = frame.cells[span.id]
-    for i, picture in ipairs(cell.pictures) do
-      local at = visible_placement(nb, win, span, #cell.output, picture)
+    local layout = nb.output_layout[span.id]
+    for i, picture in ipairs(layout.pictures) do
+      local at = visible_placement(nb, win, span, #layout.rows, picture)
       if at then
         local key = span.id .. ":" .. i
         local image = previous[key]

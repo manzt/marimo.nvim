@@ -579,22 +579,9 @@ function handlers.invoked_redo(model) return step_back(model, "redo") end
 function handlers.invoked_output(model, msg)
   local result = freshness.index(model.records, model.retained)[msg.id]
   if not result then return { Cmd.notify("Select a cell") } end
-  local parts = media.render(result)
   local status = freshness.run_reason(result, Model.edits(model, msg.id)) or result.state
-  local traceback = result.failure and result.failure.traceback
-  local markdown = not traceback and vim.iter(parts):any(function(part) return part.markdown ~= nil end)
-  local lines = {}
-  for _, part in ipairs(parts) do
-    local body = part.png and "‹image/png›" or part.text
-    if markdown then
-      -- Keep console text and errors literal beside a Markdown result.
-      body = part.markdown or ("    " .. body:gsub("\n", "\n    "))
-    end
-    lines[#lines + 1] = body
-  end
-  local body = table.concat(lines, markdown and "\n\n" or "\n")
-  if traceback then body = body .. "\n\n" .. media.project(traceback).text end
-  return { Cmd.show("Out · " .. status, body ~= "" and body or "No displayed output", markdown) }
+  local body, markdown = media.transcript(result.outputs, result.failure and result.failure.traceback)
+  return { Cmd.show("Out · " .. status, body, markdown) }
 end
 
 function handlers.invoked_variables(model)
