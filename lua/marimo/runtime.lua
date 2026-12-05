@@ -97,6 +97,7 @@ function Program:stop()
   self.stopped = true
   if self.stream then self.stream() end
   if self.host_job then pcall(vim.fn.jobstop, self.host_job) end
+  require("marimo.ui.source_diagnostics").close(self.ui)
   self.on_stop()
 end
 

@@ -7,6 +7,7 @@
 local api = vim.api
 local Msg = require("marimo.app.msg")
 local diagnostics = require("marimo.ui.diagnostics")
+local source_diagnostics = require("marimo.ui.source_diagnostics")
 local editor = require("marimo.ui.editor")
 local images = require("marimo.ui.images")
 local jumps = require("marimo.ui.jumps")
@@ -77,6 +78,7 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 ---@field editors table<string, marimo.ui.Editor> Cell buffers, by cell id.
 ---@field served? marimo.ui.Served The notebook as its language servers have it.
 ---@field away? marimo.ui.Away A jump out of a cell took the notebook from its window. It stays attached until it is shown again.
+---@field source_diagnostics? { buf: integer, tick: integer, cells: table } File and cell sources last compared for shared diagnostics.
 ---@field diagnosed table<integer, table<integer, vim.Diagnostic[]>> Published diagnostics and notebook previews from the previous draw, keyed by namespace and buffer.
 ---@field float? marimo.ui.Float The open cell editor.
 ---@field stale table<string, true> The cells whose frame says they need a run.
@@ -463,6 +465,7 @@ function Notebook:draw(frame)
   self:decorate(frame)
   editor.draw(self, frame)
   diagnostics.draw(self, frame)
+  source_diagnostics.draw(self, frame)
   lsp.draw(self, frame)
   api.nvim__redraw({ buf = self.buf, valid = false })
   vim.bo[self.buf].modified = frame.modified
@@ -561,6 +564,14 @@ function M.create(program)
 
   local group = api.nvim_create_augroup("marimo-notebook-" .. buf, { clear = true })
   local function on(event, callback) api.nvim_create_autocmd(event, { group = group, buffer = buf, callback = callback }) end
+  if book.file then
+    api.nvim_create_autocmd({ "BufReadPost", "BufFilePost", "BufUnload" }, {
+      group = group,
+      callback = function(event)
+        if event.buf == vim.fn.bufnr(book.file) or self.source_diagnostics and event.buf == self.source_diagnostics.buf then program:schedule_render() end
+      end,
+    })
+  end
   on("BufWriteCmd", function() self:save(vim.v.cmdbang == 1 and "" or nil) end)
   on("BufWinEnter", function() self:fold(api.nvim_get_current_win()) end)
   on("WinEnter", function() -- the user is at the notebook, in whichever window of it
