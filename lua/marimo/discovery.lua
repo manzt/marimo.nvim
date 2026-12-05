@@ -10,17 +10,17 @@ local client = require("marimo.protocol.client")
 
 local M = {}
 
----@class marimo.Book A notebook on a host.
+---@class marimo.Book A notebook advertised in one host's catalog.
 ---@field host marimo.Host
----@field id string
+---@field id string Notebook ID scoped to this host.
 ---@field name string
 ---@field path string Path relative to the project, or the name.
----@field file? string Absolute path, when the notebook is a file.
+---@field file? string Absolute source path when the catalog provides a project root and notebook path.
 ---@field project string The project's name.
 ---@field project_id? string
 ---@field root? string The project's directory.
 ---@field modified_at? string When the file last changed, as the host last said.
----@field runtime string The runtime's status, or "offline".
+---@field runtime string Kernel status. "offline" means the host lists the notebook without a runtime.
 ---@field kernel? { version?: string, created_at?: string } About the runtime, when there is one.
 ---@field operations string[]
 
@@ -439,7 +439,9 @@ function M.watch(on_change)
   }
 end
 
---- List the notebooks on every running host, and the hosts themselves.
+--- Read one catalog snapshot from each discovered host. Entries from
+--- different hosts can refer to the same file.
+--- Catalog errors are reported alongside the entries that could be read.
 ---@param callback fun(books: marimo.Book[], errors: string[], hosts: marimo.Host[])
 function M.notebooks(callback)
   local hosts = M.hosts()

@@ -1,9 +1,5 @@
--- Find the host serving a notebook file, starting one if asked to.
---
--- A host is found the same way whether or not this Neovim started it: by its
--- discovery record and its catalog. A started host is recognised by the file
--- it serves, not by its process id, since the launch command may be a
--- wrapper around the real server.
+-- Resolve a local file to a notebook in a running host's catalog. A launch
+-- command may wrap the server, so discovery matches the published file path.
 
 local api = vim.api
 local config = require("marimo.config")
@@ -24,7 +20,7 @@ local searching = {}
 ---@param file string
 ---@param exited fun(code: integer, detail: string)
 ---@return integer job
-local function start(file, exited)
+local function start_host(file, exited)
   local detail = ""
   return vim.fn.jobstart(config.host_command(file), {
     cwd = vim.fs.dirname(file),
@@ -38,20 +34,22 @@ local function start(file, exited)
   })
 end
 
---- Find the host serving the current buffer's file and hand its notebook to
---- `found`.
----@param may_start boolean Start a host if none serves the file.
----@param found fun(book: marimo.Book, host_job: integer?): any Returns nil if the notebook was not taken.
-function M.current(may_start, found)
+--- Find catalog entries for the current file and prompt if several match.
+--- On selection, call `on_notebook` with the entry and any host job started
+--- for it. Returning the attached program keeps the job running and forwards
+--- its exit to the program. Canceling the selection skips the callback.
+---@param start_if_missing boolean Launch a host for the saved file if discovery finds no match.
+---@param on_notebook fun(notebook: marimo.Book, host_job: integer?): marimo.Program?
+function M.current(start_if_missing, on_notebook)
   local win, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
   local file = lock.path(buf)
   if not file then return effects.notify("Open a notebook file, or choose one with :Marimo") end
-  if may_start and lock.unsaved(file) then return effects.notify("Save your source changes with :write before :MarimoEdit") end
+  if start_if_missing and lock.unsaved(file) then return effects.notify("Save your source changes with :write before :MarimoEdit") end
   if searching[file] then return effects.notify("Already connecting to " .. vim.fs.basename(file)) end
   searching[file] = true
 
   local job, started_at ---@type integer?, integer?
-  local release = may_start and lock.hold(file) or function() end
+  local release = start_if_missing and lock.hold(file) or function() end
   local done = false
   local function finish(reason, keep_job)
     if done then return end
@@ -71,7 +69,7 @@ function M.current(may_start, found)
   local function take(book)
     if abandoned() then return end
     if not book then return finish() end
-    local ok, result = pcall(found, book, job)
+    local ok, result = pcall(on_notebook, book, job)
     local taken = ok and result ~= nil
     finish(not ok and tostring(result) or nil, taken)
     if taken and job and type(result) == "table" and result.dispatch then
@@ -94,7 +92,7 @@ function M.current(may_start, found)
           format_item = function(book) return ("%s · %s · %s"):format(book.project, book.runtime, book.host.name) end,
         }, take)
       end
-      if not may_start then return finish(errors[1] or "No host serves this file. Use :MarimoEdit to start one.") end
+      if not start_if_missing then return finish(errors[1] or "No host serves this file. Use :MarimoEdit to start one.") end
       if not job then
         if vim.fn.filereadable(file) ~= 1 then return finish("Save the notebook to disk before :MarimoEdit") end
         local cmd = config.host_command(file)
@@ -102,7 +100,7 @@ function M.current(may_start, found)
         effects.notify("Starting a host for " .. vim.fs.basename(file) .. "…")
         started_at = vim.uv.now()
         local started ---@type integer
-        started = start(file, function(code, detail)
+        started = start_host(file, function(code, detail)
           M.exited[started] = { code = code, detail = detail }
           if not done then
             job = nil
@@ -112,7 +110,7 @@ function M.current(may_start, found)
         if started <= 0 then return finish("Could not start " .. cmd[1]) end
         job = started
       elseif vim.uv.now() - started_at > config.options.host.startup_timeout_ms then
-        return finish("Timed out waiting for the host to publish its record")
+        return finish("Timed out waiting for the host to list " .. vim.fs.basename(file))
       end
       vim.defer_fn(search, M.poll_ms)
     end)

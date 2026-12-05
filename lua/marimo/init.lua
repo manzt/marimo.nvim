@@ -11,9 +11,10 @@ local programs = {}
 ---@param opts? table
 function M.setup(opts) config.setup(opts) end
 
---- Attach to a notebook and show it in the current window.
+--- Show a catalog notebook in the current window. Attaching again to the same
+--- notebook on the same host reuses its live buffer.
 ---@param book marimo.Book
----@param host_job? integer A host this Neovim started for the notebook.
+---@param host_job? integer Job ID of a host started for this notebook. Detaching stops that job.
 ---@return marimo.Program? program Nil when the notebook could not be attached.
 function M.attach(book, host_job)
   local lock = require("marimo.ui.source_lock")
@@ -44,11 +45,12 @@ function M.attach(book, host_job)
   return program
 end
 
---- Show the notebooks on this machine's hosts, to attach to one or stop its host.
+--- Browse notebooks advertised by running local hosts, including notebooks with no kernel.
 function M.pick() require("marimo.ui.picker").open() end
 
---- Attach to the notebook in the current buffer, starting a host if none
---- serves it.
+--- Edit the current file as a live notebook in Neovim.
+--- Attach directly when one catalog entry matches the file. If several match,
+--- prompt for one. If none match, start a host for the saved file.
 function M.edit() require("marimo.launch").current(true, M.attach) end
 
 --- Return the current notebook's status for display in a statusline.
@@ -59,7 +61,7 @@ function M.statusline()
   return status and ("[marimo %s]"):format(status) or ""
 end
 
---- Show the notebook in the current buffer in its host's own interface.
+--- Ask a running host to open the current file in its own interface.
 function M.open()
   require("marimo.launch").current(false, function(book)
     if not vim.tbl_contains(book.operations, "notebook.open") then return effects.notify("Host has not granted notebook.open") end

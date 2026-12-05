@@ -14,8 +14,8 @@ local M = {}
 ---@field fileless? boolean Give the server the notebook under its `marimo://` name and not as its file. ruff says nothing under any address but the file's.
 
 ---@class marimo.Config.Host
----@field cmd string[]|fun(file: string): string[] The command that starts a host for a notebook file. A list gets the file appended.
----@field startup_timeout_ms integer How long to wait for a started host to publish its record.
+---@field cmd string[]|fun(file: string): string[] Host launch command. A list gets the absolute notebook path appended. A function receives that path and returns the full argument list.
+---@field startup_timeout_ms integer How long to wait for a newly started host to list the notebook in its catalog.
 
 ---@type marimo.Config
 M.defaults = {
