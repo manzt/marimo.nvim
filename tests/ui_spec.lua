@@ -722,6 +722,59 @@ return {
     assert(ok, err)
   end,
 
+  ["the stock statusline shows a missing kernel in the notebook and cell editor"] = function()
+    local program = attach()
+    local parent = api.nvim_get_current_win()
+    local function line(win)
+      return api.nvim_eval_statusline(vim.wo[win].statusline, { winid = win, maxwidth = 100 }).str
+    end
+    local function shows(win, label)
+      local text = line(win)
+      assert(text:find("demo.py " .. label, 1, true), text)
+    end
+    shows(parent, "○ No kernel")
+    keys("<CR>")
+    local cell = api.nvim_get_current_win()
+    shows(cell, "○ No kernel")
+    program:dispatch(runtime_event("ready"))
+    program:render()
+    for _, win in ipairs({ cell, parent }) do
+      local text = line(win)
+      assert(text:find("demo.py", 1, true) and not text:find("kernel", 1, true), text)
+    end
+    program:dispatch(Msg.received_events({ t.event("runtime", { id = "r1", state = { status = "ended", outcome = { kind = "stopped" } } }) }))
+    program:render()
+    shows(cell, "○ No kernel")
+    program:dispatch(Msg.lost_connection())
+    program:render()
+    shows(parent, "Reconnecting…")
+    shows(cell, "Reconnecting…")
+    keys("<Esc>")
+    vim.cmd("split")
+    shows(api.nvim_get_current_win(), "Reconnecting…")
+    vim.cmd.enew()
+    t.eq(vim.go.statusline, vim.wo.statusline, "an ordinary buffer inherits Neovim's statusline")
+    shows(parent, "Reconnecting…")
+  end,
+
+  ["a custom statusline can display the notice with its own layout"] = function()
+    local original = vim.go.statusline
+    local custom = "CUSTOM%=%{get(b:, 'marimo_runtime_notice', '')}"
+    vim.go.statusline = custom
+    local ok, err = pcall(function()
+      local program = attach()
+      keys("<CR>")
+      t.eq(custom, vim.wo.statusline)
+      local function line() return api.nvim_eval_statusline(vim.wo.statusline, { maxwidth = 30 }).str end
+      assert(line():find("○ No kernel", 1, true), line())
+      program:dispatch(runtime_event("ready"))
+      program:render()
+      t.eq("CUSTOM", vim.trim(line()))
+    end)
+    vim.go.statusline = original
+    assert(ok, err)
+  end,
+
   ["runtime commands in the notebook and its cells address the attached notebook"] = function()
     local program = attach()
     local requests = {}

@@ -11,6 +11,7 @@ local editor = require("marimo.ui.editor")
 local images = require("marimo.ui.images")
 local output = require("marimo.ui.output")
 local jumps = require("marimo.ui.jumps")
+local statusline = require("marimo.ui.statusline")
 local lsp = require("marimo.ui.lsp")
 local keymaps = require("marimo.ui.keymaps")
 local minimap = require("marimo.ui.minimap")
@@ -622,21 +623,23 @@ function Notebook:draw(view)
   lsp.draw(self, frame)
   api.nvim__redraw({ buf = self.buf, valid = false })
   vim.bo[self.buf].modified = frame.modified
-  self:report(frame.status)
+  self:report(frame.status, frame.kernel_status)
 end
 
 --- Say what the notebook is doing where a statusline can read it: on the
 --- notebook's buffer and on each of its cells'.
 ---@param status string?
-function Notebook:report(status)
+---@param kernel_status? string Short label for the notebook's statusline.
+function Notebook:report(status, kernel_status)
   local changed = false
   local bufs = { self.buf }
   for _, cell in pairs(self.editors) do
     bufs[#bufs + 1] = cell.buf
   end
   for _, buf in ipairs(bufs) do
-    if api.nvim_buf_is_valid(buf) and vim.b[buf].marimo_status ~= status then
+    if api.nvim_buf_is_valid(buf) and (vim.b[buf].marimo_status ~= status or vim.b[buf].marimo_kernel_status ~= kernel_status) then
       vim.b[buf].marimo_status = status
+      vim.b[buf].marimo_kernel_status = kernel_status
       changed = true
     end
   end
@@ -707,6 +710,7 @@ function M.create(program)
   vim.bo[buf].buftype = "acwrite"
   vim.bo[buf].bufhidden = "hide"
   api.nvim_buf_set_name(buf, self.uri .. "/notebook")
+  statusline.attach(buf, book.path)
   local group = api.nvim_create_augroup("marimo-notebook-" .. buf, { clear = true })
   keymaps.notebook(self, group) -- FileType handlers can now replace or remove defaults.
   vim.bo[buf].filetype = "marimo-notebook"
