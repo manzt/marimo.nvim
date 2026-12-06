@@ -1,22 +1,37 @@
--- Buffer text is the draft. The last host snapshot is the base for :write.
+-- Edit the running notebook's sandbox. Each notebook owns one panel. Its
+-- buffers hold the user's draft even when the panel window is closed.
 local api = vim.api
 local Msg = require("marimo.app.msg")
 local effects = require("marimo.effects")
 local palette = require("marimo.ui.palette")
-local tree = require("marimo.ui.env_tree")
-local changes = require("marimo.ui.env_changes")
+local tree = require("marimo.env.tree")
+local changes = require("marimo.env.changes")
 local marks = api.nvim_create_namespace("marimo.env")
 local diagnostics = api.nvim_create_namespace("marimo.env.errors")
----@class marimo.ui.Env
+---@class (partial) marimo.ui.Notebook
+---@field env? marimo.env.Panel
+
+---@class marimo.env.Snapshot
+---@field manifest string TOML read from the notebook's source file.
+---@field rows string[] Direct requirements in manifest order.
+---@field backend string Sandbox package manager.
+---@field roots string[] Installed package keys at the root of the dependency tree.
+---@field nodes table<string, string[]> Dependencies by installed package key, such as `click==8.1`.
+
+---@alias marimo.env.Actions table<string, "pin"|"upgrade"> Operations still to apply, keyed by requirement text.
+---@alias marimo.env.View "rows"|"manifest"|"review"|"help"
+---@alias marimo.env.Operation "read"|"manifest"|"review"|"write"
+
+---@class marimo.env.Panel
 ---@field nb marimo.ui.Notebook
----@field buffers table<string,integer>
----@field win? integer
----@field mode string
----@field busy? string
----@field snapshot? table
----@field tree? table
-local Env = {}
-Env.__index = Env
+---@field buffers table<marimo.env.View, integer>
+---@field win? integer Present while the panel is visible.
+---@field mode marimo.env.View
+---@field busy? marimo.env.Operation The action awaiting a host reply.
+---@field snapshot? marimo.env.Snapshot Base for the next preview or write.
+---@field tree? marimo.env.Tree
+local Panel = {}
+Panel.__index = Panel
 
 local function lines(buf) return api.nvim_buf_get_lines(buf, 0, -1, false) end
 local function replace(buf, value)
@@ -40,7 +55,7 @@ local help = {
 local header = api.nvim_create_namespace("marimo.env.header")
 local sections = { rows = "Packages:", review = "Changes:", manifest = "Manifest:" }
 
-function Env:changes()
+function Panel:changes()
   if not self.snapshot or self.mode == "help" then return {}, false end
   if self.mode == "manifest" then
     local changed, pending = changes.manifest(self.snapshot.manifest .. "\n", table.concat(lines(self.buffers.manifest), "\n") .. "\n")
@@ -54,7 +69,7 @@ function Env:changes()
 end
 
 -- Keep the action visible in the border when its heading scrolls away.
-function Env:draw_footer()
+function Panel:draw_footer()
   if not self.win or not self.snapshot then return end
   local footer = {}
   if self.status and #self.status > 0 then
@@ -71,7 +86,7 @@ end
 
 -- Neovim opens at the first editable line. Include the virtual lines above it
 -- when the cursor returns to the top, while preserving ordinary scrolling.
-function Env:show_header()
+function Panel:show_header()
   if not self.win or not api.nvim_win_is_valid(self.win) then return end
   api.nvim_win_call(self.win, function()
     local view = vim.fn.winsaveview()
@@ -81,7 +96,7 @@ function Env:show_header()
   end)
 end
 
-function Env:draw_header()
+function Panel:draw_header()
   if not self.win or not api.nvim_win_is_valid(self.win) then return end
   local mode, buf = self.mode, self.buffers[self.mode]
   local width = api.nvim_win_get_width(self.win)
@@ -110,23 +125,25 @@ function Env:draw_header()
   self:draw_footer()
 end
 
-function Env:progress(text)
+--- Show package manager progress while a write is pending.
+---@param text string
+function Panel:progress(text)
   if self.disposed or self.busy ~= "write" then return end
   self.notice, self.notice_hl = text, "MarimoPickerDim"
   self:draw_header()
 end
 
-function Env:draw_sign(buf, i, change)
+function Panel:draw_sign(buf, i, change)
   api.nvim_buf_set_extmark(buf, marks, i - 1, 0, {
     sign_text = "▏", sign_hl_group = change.added and self.add_hl or self.change_hl, priority = 2,
   })
 end
 
-function Env:draw_package(buf, i, row)
-  local child = self.tree.generated[row]
-  if child then
-    api.nvim_buf_set_extmark(buf, marks, i - 1, 0, { end_col = #child.lead, hl_group = "MarimoPickerDim" })
-    local suffix = row:find("  ", #child.lead + 1, true)
+function Panel:draw_package(buf, i, row)
+  local prefix_bytes = self.tree.branch_prefix_bytes[row]
+  if prefix_bytes then
+    api.nvim_buf_set_extmark(buf, marks, i - 1, 0, { end_col = prefix_bytes, hl_group = "MarimoPickerDim" })
+    local suffix = row:find("  ", prefix_bytes + 1, true)
     if suffix then api.nvim_buf_set_extmark(buf, marks, i - 1, suffix - 1, { end_col = #row, hl_group = "MarimoPickerDim" }) end
     return
   end
@@ -154,7 +171,7 @@ function Env:draw_package(buf, i, row)
   api.nvim_buf_set_extmark(buf, marks, i - 1, 0, opts)
 end
 
-function Env:select_row()
+function Panel:select_row()
   if not self.win or self.mode ~= "rows" or not self.tree then return end
   local at = api.nvim_win_get_cursor(self.win)[1]
   local last = self.selected_row
@@ -172,7 +189,7 @@ function Env:select_row()
   end
 end
 
-function Env:draw()
+function Panel:draw()
   if not self.win then return end
   self.changed, self.staged = self:changes()
   self:draw_header()
@@ -191,7 +208,7 @@ function Env:draw()
   end
 end
 
-function Env:view(mode)
+function Panel:view(mode)
   self.mode = mode
   if self.win and api.nvim_win_is_valid(self.win) then
     if api.nvim_win_get_buf(self.win) ~= self.buffers[mode] then api.nvim_win_set_buf(self.win, self.buffers[mode]) end
@@ -203,7 +220,10 @@ function Env:view(mode)
   self:draw()
 end
 
-function Env:request(action)
+--- Read the environment, preview the draft, or sync it to the kernel.
+--- A preview opens the requested view once the host has validated the draft.
+---@param action marimo.env.Operation
+function Panel:request(action)
   if self.busy then return end
   if action ~= "read" and not self.snapshot then return end
   local operation = ({ manifest = "preview", review = "preview", write = "write", read = "read" })[action]
@@ -250,7 +270,9 @@ local function follow_package(view, before, after)
   end
 end
 
-function Env:receive(answer)
+--- Apply the reply to the pending action. A failed sync can still return a
+--- saved manifest and the package operations left to retry.
+function Panel:receive(answer)
   if self.disposed then return end
   local action = self.busy
   self.busy = nil
@@ -331,8 +353,11 @@ function Env:receive(answer)
   end
 end
 
--- S returns to the editor immediately. :write and :wq need the host's result.
-function Env:sync(mode, wait)
+--- Sync the active view. The S mapping returns immediately. Buffer writes
+--- wait for the host so :wq closes the panel only after a successful sync.
+---@param mode marimo.env.View
+---@param wait boolean
+function Panel:sync(mode, wait)
   if self.busy then
     if wait then error("MarimoEnv is waiting for the host", 0) end
     return
@@ -350,24 +375,24 @@ function Env:sync(mode, wait)
   if self.write_error then error(self.write_error, 0) end
 end
 
-function Env:reload()
+function Panel:reload()
   if self.busy then return end
   if (vim.bo[self.buffers.rows].modified or vim.bo[self.buffers.manifest].modified)
     and vim.fn.confirm("Discard environment edits and reload from the host?", "&Reload\n&Cancel", 2) ~= 1 then return end
   self:request("read")
 end
 
-function Env:upgrade(first, last)
+function Panel:upgrade(first, last)
   if self.busy then return end
   local buf = self.buffers.rows
   local rows = api.nvim_buf_get_lines(buf, first-1, last, false)
   for i, row in ipairs(rows) do
-    if not self.tree.generated[row] and tree.package_name(row) ~= "" then rows[i] = vim.startswith(row, "↑ ") and row:sub(#"↑ " + 1) or ("↑ " .. row) end
+    if not self.tree.branch_prefix_bytes[row] and tree.package_name(row) ~= "" then rows[i] = vim.startswith(row, "↑ ") and row:sub(#"↑ " + 1) or ("↑ " .. row) end
   end
   api.nvim_buf_set_lines(buf, first-1, last, false, rows)
 end
 
-function Env:mount()
+function Panel:mount()
   local nb, buffers = self.nb, self.buffers
   for _, mode in ipairs({ "rows", "review", "manifest", "help" }) do
     local buf = api.nvim_create_buf(false, false)
@@ -409,7 +434,10 @@ function Env:mount()
     end
     local function toggle_help()
       if self.busy then return end
-      if self.mode == "help" then self:view(self.before_help); return end
+      if self.mode == "help" then
+        self:view(self.before_help)
+        return
+      end
       self.before_help = self.mode
       self:view("help")
     end
@@ -438,9 +466,9 @@ function Env:mount()
       local at = vim.fn.line(".")
       local target, visible = at, lines(rows)
       if key == "o" then
-        while self.tree.generated[visible[target + 1]] do target = target + 1 end
+        while self.tree.branch_prefix_bytes[visible[target + 1]] do target = target + 1 end
       else
-        while target > 1 and self.tree.generated[visible[target]] do target = target - 1 end
+        while target > 1 and self.tree.branch_prefix_bytes[visible[target]] do target = target - 1 end
       end
       if target == at then return key end
       return math.abs(target - at) .. (target > at and "j" or "k") .. key
@@ -456,7 +484,7 @@ function Env:mount()
   end, "Expand or collapse this package")
   for key, action in pairs({ h = "left", l = "right" }) do
     bind(rows, key, function()
-      if self.tree and self.tree.generated[api.nvim_get_current_line()] and not self.busy then
+      if self.tree and self.tree.branch_prefix_bytes[api.nvim_get_current_line()] and not self.busy then
         self.tree:move(rows, self.win, action)
         self:draw()
       else
@@ -466,7 +494,9 @@ function Env:mount()
   end
 end
 
-function Env:dispose()
+--- Release the panel buffers when the notebook detaches or a buffer is wiped.
+--- Keep modified requirements or manifest text in a listed draft buffer.
+function Panel:dispose()
   if self.disposed then return end
   self.disposed = true
   local buffers = self.buffers
@@ -491,12 +521,15 @@ function Env:dispose()
 end
 
 local M = {}
+
+--- Open the environment panel for this notebook, reusing any pending draft.
+---@param nb marimo.ui.Notebook
 function M.open(nb)
   local self = nb.env
   if self and self.disposed then return end
   if not self then
     if nb.program.model.env_request then return effects.notify("Waiting for the current environment request to finish") end
-    self = setmetatable({ nb = nb, buffers = {}, mode = "rows" }, Env)
+    self = setmetatable({ nb = nb, buffers = {}, mode = "rows" }, Panel)
     nb.env = self
     self:mount()
   end

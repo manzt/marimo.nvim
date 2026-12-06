@@ -30,7 +30,7 @@ return {
   ["S to sync follows the editable draft across packages, manifest and review"] = function()
     local api = vim.api
     local nb = { uri = "marimo://test/env-staged", program = { model = ready(), dispatch = function() end } }
-    require("marimo.ui.env").open(nb)
+    require("marimo.env").open(nb)
     local env = nb.env
     local snapshot = {
       rows = { "click", "marimo" }, roots = { "click==1" }, nodes = { ["click==1"] = { "child==2" } },
@@ -96,7 +96,7 @@ return {
   ["staged bars keep their diff colors while the note follows only the cursor"] = function()
     local api = vim.api
     local nb = { uri = "marimo://test/env-note", program = { model = ready(), dispatch = function() end } }
-    require("marimo.ui.env").open(nb)
+    require("marimo.env").open(nb)
     local env = nb.env
     local snapshot = { backend = "uv", nodes = {}, roots = { "httpx==0.28.1" }, rows = { "marimo", "httpx>=0.27" }, manifest = "" }
     env:receive({ snapshot = snapshot })
@@ -148,7 +148,7 @@ return {
     function nb.program:dispatch(msg)
       if msg.payload.operation == "write" then writes = writes + 1 end
     end
-    require("marimo.ui.env").open(nb)
+    require("marimo.env").open(nb)
     local env = nb.env
     local rows = { "marimo" }
     for i = 1, 60 do rows[#rows + 1] = "package" .. i end
@@ -193,7 +193,7 @@ return {
   ["sync from the manifest or review leaves that buffer open"] = function()
     local api = vim.api
     local nb = { uri = "marimo://test/env-sync-views", program = { model = ready(), dispatch = function() end } }
-    require("marimo.ui.env").open(nb)
+    require("marimo.env").open(nb)
     local env = nb.env
     local snapshot = { rows = { "marimo" }, roots = {}, nodes = {}, manifest = 'dependencies = ["marimo"]', backend = "uv" }
     env:receive({ snapshot = snapshot })
@@ -224,7 +224,7 @@ return {
     local sent = {}
     local nb = { uri = "marimo://test/env-inline", program = { model = ready() } }
     function nb.program:dispatch(msg) sent[#sent + 1] = msg.payload end
-    require("marimo.ui.env").open(nb)
+    require("marimo.env").open(nb)
     local env = nb.env
     local snapshot = {
       rows = { "click", "marimo[lsp]" }, roots = { "click==1", "marimo==2" }, backend = "uv",
@@ -267,7 +267,7 @@ return {
     local previous = vim.o.winborder
     vim.o.winborder = "none"
     local nb = { uri = "marimo://test/env-frame", program = { model = ready(), dispatch = function() end } }
-    require("marimo.ui.env").open(nb)
+    require("marimo.env").open(nb)
     local env = nb.env
     env:receive({ snapshot = { backend = "uv", roots = {}, nodes = {}, rows = { "marimo" }, manifest = "" } })
     local function frame(win)
