@@ -1,21 +1,40 @@
 -- Expanded descendants are real, searchable lines in the package buffer.
 -- Their tree connectors cannot occur in a PEP 508 requirement. Keep the exact
 -- generated text so only those lines are omitted when writing the manifest.
+---@class marimo.env.Tree
+---@field nodes table<string, string[]> Installed dependencies by package key.
+---@field roots table<string, string> Installed key for each direct requirement, by normalized name.
+---@field expanded table<string, boolean> Open branches, keyed by the path of package names from the root.
+---@field branch_prefix_bytes table<string, integer> Length of the connector and disclosure prefix for each generated line.
 local Tree = {}
 Tree.__index = Tree
 local branches = vim.api.nvim_create_namespace("marimo.env.branches")
 
+--- Normalize the distribution name at the start of a requirement or installed key.
+---@param row string
+---@return string name Empty when the line has no package name.
 function Tree.package_name(row)
   local text = row:gsub("^%s*↑ ", "")
   return ((text:match("^%s*([%w_.-]+)") or ""):lower():gsub("[-_.]+", "-"))
 end
 
+--- Build the tree for a host snapshot, keeping open branches across reloads.
+---@param snapshot marimo.env.Snapshot
+---@param previous? marimo.env.Tree
+---@return marimo.env.Tree
 function Tree.new(snapshot, previous)
-  local self = setmetatable({ nodes = snapshot.nodes, roots = {}, generated = {}, expanded = previous and previous.expanded or {} }, Tree)
+  local self = setmetatable({ nodes = snapshot.nodes, roots = {}, branch_prefix_bytes = {}, expanded = previous and previous.expanded or {} }, Tree)
   for _, key in ipairs(snapshot.roots) do self.roots[Tree.package_name(key)] = key end
   return self
 end
 
+--- Collect direct requirements in buffer order. Pass the buffer when saving
+--- to detect an edited dependency line, even if its tree prefix was removed.
+---@param lines string[]
+---@param buf? integer
+---@return string[] draft
+---@return integer[] positions One-based buffer row for each draft line.
+---@return integer? invalid First edited dependency row, if any.
 function Tree:declarations(lines, buf)
   local draft, positions, protected = {}, {}, {}
   if buf then
@@ -24,7 +43,7 @@ function Tree:declarations(lines, buf)
     end
   end
   for i, line in ipairs(lines) do
-    if not self.generated[line] then
+    if not self.branch_prefix_bytes[line] then
       if protected[i] then return draft, positions, i end
       draft[#draft + 1] = line
       positions[#draft] = i
@@ -33,11 +52,13 @@ function Tree:declarations(lines, buf)
   return draft, positions
 end
 
+--- Mark generated lines so edits to them can be identified at write time.
+---@param buf integer
 function Tree:mark(buf)
   local api = vim.api
   api.nvim_buf_clear_namespace(buf, branches, 0, -1)
   for i, line in ipairs(api.nvim_buf_get_lines(buf, 0, -1, false)) do
-    if self.generated[line] then
+    if self.branch_prefix_bytes[line] then
       api.nvim_buf_set_extmark(buf, branches, i - 1, 0, {
         end_row = i, end_col = 0, invalidate = true, right_gravity = true, end_right_gravity = false,
       })
@@ -45,34 +66,38 @@ function Tree:mark(buf)
   end
 end
 
+--- Lay out the direct requirements and their expanded dependencies in display order.
+---@param draft string[]
+---@return string[] lines
+---@return { path: string, parent: integer?, expandable: boolean, expanded: boolean }[] items Indexed by one-based buffer row.
 function Tree:layout(draft)
   local lines, items = {}, {}
-  local function visit(text, key, path, parent, prefix, branch, tail, ancestors)
+  local ancestors = {}
+  local function visit(text, key, path, parent, prefix, branch, tail)
     local label, version = (key or ""):match("^(.-)==(.+)$")
     local children = key and self.nodes[key] or {}
     local cycle = key and ancestors[key]
     local expandable = #children > 0 and not cycle
     local expanded = expandable and self.expanded[path] or false
-    local lead
     if parent then
-      lead = prefix .. branch .. (expandable and (expanded and "▾ " or "▸ ") or "  ")
-      text = lead .. (label or key) .. (version and "  " .. version or "") .. (cycle and " ↩" or "")
-      self.generated[text] = { lead = lead, key = key }
+      local branch_prefix = prefix .. branch .. (expandable and (expanded and "▾ " or "▸ ") or "  ")
+      text = branch_prefix .. (label or key) .. (version and "  " .. version or "") .. (cycle and " ↩" or "")
+      self.branch_prefix_bytes[text] = #branch_prefix
     end
     lines[#lines + 1] = text
     local at = #lines
-    items[at] = { key = key, path = path, parent = parent, expandable = expandable, expanded = expanded, lead = lead }
+    items[at] = { path = path, parent = parent, expandable = expandable, expanded = expanded }
     if not expanded then return end
     ancestors[key] = true
     for i, child in ipairs(children) do
       local last = i == #children
-      visit(nil, child, path .. "/" .. Tree.package_name(child), at, prefix .. tail, last and "└─ " or "├─ ", last and "   " or "│  ", ancestors)
+      visit(nil, child, path .. "/" .. Tree.package_name(child), at, prefix .. tail, last and "└─ " or "├─ ", last and "   " or "│  ")
     end
     ancestors[key] = nil
   end
   for _, row in ipairs(draft) do
     local name = Tree.package_name(row)
-    visit(row, self.roots[name], name, nil, "", "", "", {})
+    visit(row, self.roots[name], name, nil, "", "", "")
   end
   return lines, items
 end

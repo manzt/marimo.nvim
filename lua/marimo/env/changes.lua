@@ -1,14 +1,22 @@
 -- Translate a manifest diff into signs and cursor-line notes for the draft.
-local package_name = require("marimo.ui.env_tree").package_name
+local package_name = require("marimo.env.tree").package_name
 local M = {}
 
 local function hunks(before, after)
   if before == after then return {} end
-  local diff = vim.text.diff(before, after, { result_type = "indices" })
-  assert(type(diff) == "table")
-  return diff
+  return vim.text.diff(before, after, { result_type = "indices" }) --[[@as integer[][] ]]
 end
 
+---@class marimo.env.Change
+---@field added boolean Whether the line was added to the draft.
+---@field note? string Description to display when the cursor is on this requirement.
+
+--- Compare two manifest texts. A deletion still counts as a change when
+--- there is no line left in the draft to mark.
+---@param before string
+---@param after string
+---@return table<integer, marimo.env.Change> changed Changes by one-based draft row.
+---@return boolean pending
 function M.manifest(before, after)
   local diff = hunks(before, after)
   local changed = {}
@@ -49,6 +57,13 @@ local function describe(row, old, action)
   return { added = old == nil, note = note or "moved requirement" }
 end
 
+--- Describe edits to direct requirements and package operations awaiting sync.
+---@param original string[] Requirements in the last host snapshot.
+---@param declarations string[] Editable lines, including blank lines and upgrade requests.
+---@param positions integer[] Buffer row for each declaration.
+---@param actions? marimo.env.Actions
+---@return table<integer, marimo.env.Change> changed Changes by one-based buffer row.
+---@return boolean pending
 function M.packages(original, declarations, positions, actions)
   local base = vim.tbl_map(vim.trim, original)
   local draft, at = {}, {}

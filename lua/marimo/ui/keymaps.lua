@@ -234,7 +234,7 @@ local function common(nb, buf, current)
     end
   end
   command("Help", "Show keys and commands for this buffer", function() help(buf) end)
-  command("Env", "Edit the running sandbox environment", function() require("marimo.ui.env").open(nb) end)
+  command("Env", "Edit the running sandbox environment", function() require("marimo.env").open(nb) end)
   bind_minimap_toggle(nb, buf)
   bind_rename(nb, buf, current)
   command("Run", "Run this cell", on_cell(function(id) program:dispatch(Msg.invoked_run_cell(id, false)) end))

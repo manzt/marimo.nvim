@@ -3,7 +3,7 @@ local M = {}
 local source
 function M.code(payload)
   if not source then
-    local path = assert(vim.api.nvim_get_runtime_file("python/marimo_env.py", false)[1], "Missing MarimoEnv adapter")
+    local path = assert(vim.api.nvim_get_runtime_file("lua/marimo/env/sandbox.py", false)[1], "Missing MarimoEnv adapter")
     source = table.concat(vim.fn.readfile(path), "\n")
   end
   local function encoded(text) return "b64decode('" .. vim.base64.encode(text) .. "').decode('utf-8')" end
