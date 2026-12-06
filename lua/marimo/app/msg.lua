@@ -409,27 +409,7 @@ function M.chose_option(decision, option) return { type = "chose_option", decisi
 ---@return marimo.Msg.DismissedDecision
 function M.dismissed_decision(decision) return { type = "dismissed_decision", decision = decision } end
 
----@class marimo.Msg.InvokedEnv
----@field type "invoked_env"
----@field payload table
----@field runtime? string
-function M.invoked_env(payload, runtime) return { type = "invoked_env", payload = payload, runtime = runtime } end
-
----@class marimo.Msg.GotEnvRun
----@field type "got_env_run"
----@field serial integer
----@field result marimo.Result
-function M.got_env_run(serial, result) return { type = "got_env_run", serial = serial, result = result } end
-
----@class marimo.Msg.EnvExpired
----@field type "env_expired"
----@field serial integer
-function M.env_expired(serial) return { type = "env_expired", serial = serial } end
-
 ---@alias marimo.Msg
----| marimo.Msg.InvokedEnv
----| marimo.Msg.GotEnvRun
----| marimo.Msg.EnvExpired
 ---| marimo.Msg.ReceivedEvents
 ---| marimo.Msg.LostConnection
 ---| marimo.Msg.GaveUpReconnecting

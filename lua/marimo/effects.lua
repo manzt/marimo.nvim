@@ -101,26 +101,6 @@ function run.request(program, cmd)
   }, function(result) program:dispatch(cmd.reply(result)) end)
 end
 
-function run.env_execute(program, cmd)
-  local ok, code = pcall(require("marimo.lib.env_adapter").code, cmd.payload)
-  if not ok then return program:dispatch(Msg.got_env_run(cmd.serial, { ok = false, message = tostring(code) })) end
-  run.request(program, { op = "runtime.execute", body = { code = code }, reply = function(result)
-    return Msg.got_env_run(cmd.serial, result)
-  end })
-end
-
-function run.env_result(program, cmd)
-  if program.ui.env then program.ui.env:receive(cmd.value) end
-end
-
-function run.env_progress(program, cmd)
-  if program.ui.env then program.ui.env:progress(cmd.text) end
-end
-
-function run.env_wait(program, cmd)
-  vim.defer_fn(function() program:dispatch(Msg.env_expired(cmd.serial)) end, 3000)
-end
-
 function run.notify(_, cmd) M.notify(cmd.text, cmd.level) end
 
 ---@param program marimo.Program

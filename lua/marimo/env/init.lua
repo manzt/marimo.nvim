@@ -1,7 +1,7 @@
 -- Edit the running notebook's sandbox. Each notebook owns one panel. Its
 -- buffers hold the user's draft even when the panel window is closed.
 local api = vim.api
-local Msg = require("marimo.app.msg")
+local host = require("marimo.env.host")
 local effects = require("marimo.effects")
 local palette = require("marimo.ui.palette")
 local tree = require("marimo.env.tree")
@@ -30,6 +30,7 @@ local diagnostics = api.nvim_create_namespace("marimo.env.errors")
 ---@field busy? marimo.env.Operation The action awaiting a host reply.
 ---@field snapshot? marimo.env.Snapshot Base for the next preview or write.
 ---@field tree? marimo.env.Tree
+---@field check_request? fun() Reads new host records for the pending request. Cleared when the request finishes.
 local Panel = {}
 Panel.__index = Panel
 
@@ -250,7 +251,7 @@ function Panel:request(action)
   end
   self.busy, self.notice, self.notice_tick = action, nil, nil
   for _, buf in pairs(self.buffers) do vim.bo[buf].modifiable = false end
-  self.nb.program:dispatch(Msg.invoked_env(payload, operation ~= "read" and self.runtime or nil))
+  host.request(self, payload, operation ~= "read" and self.runtime or nil)
 end
 
 -- The resolver can reorder declarations and change the size of open branches.
@@ -272,8 +273,13 @@ end
 
 --- Apply the reply to the pending action. A failed sync can still return a
 --- saved manifest and the package operations left to retry.
+---@param answer marimo.env.Reply
 function Panel:receive(answer)
-  if self.disposed then return end
+  if self.disposed then
+    -- A wiped panel keeps its request until the host replies. It is now safe to reopen.
+    if self.nb.env == self then self.nb.env, self.nb.program.on_host_change = nil, nil end
+    return
+  end
   local action = self.busy
   self.busy = nil
   self.write_error = action == "write" and answer.error or nil
@@ -325,8 +331,7 @@ function Panel:receive(answer)
       self.review_title = "Changes:"
       local diff = vim.text.diff(self.snapshot.manifest .. "\n", answer.manifest .. "\n",
         { result_type = "unified", ctxlen = 3 })
-      assert(type(diff) == "string")
-      local changes = vim.split(diff, "\n", { plain = true, trimempty = true })
+      local changes = vim.split(diff --[[@as string]], "\n", { plain = true, trimempty = true })
       for row, intent in vim.spairs(answer.actions or {}) do
         table.insert(changes, ("# %s: %s"):format(intent == "pin" and "Resolve version" or "Upgrade", row))
       end
@@ -398,7 +403,7 @@ function Panel:mount()
     local buf = api.nvim_create_buf(false, false)
     buffers[mode] = buf
     api.nvim_create_autocmd("BufWipeout", { buffer = buf, once = true, callback = function() self:dispose() end })
-    local writable = mode == "rows" or mode == "manifest" or mode == "review"
+    local writable = mode ~= "help"
     vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = writable and "acwrite" or "nofile", "hide", false
     api.nvim_buf_set_name(buf, nb.uri .. "/env/" .. mode)
     vim.bo[buf].filetype = ({ rows = "marimo-env", review = "diff", manifest = "toml", help = "marimo-env-help" })[mode]
@@ -516,7 +521,9 @@ function Panel:dispose()
         api.nvim_buf_delete(buf, { force = true })
       end
     end
-    if self.nb.env == self then self.nb.env = nil end
+    if self.nb.env == self and (not self.check_request or self.nb.program.stopped) then
+      self.nb.env, self.nb.program.on_host_change = nil, nil
+    end
   end)
 end
 
@@ -526,12 +533,22 @@ local M = {}
 ---@param nb marimo.ui.Notebook
 function M.open(nb)
   local self = nb.env
-  if self and self.disposed then return end
+  if self and self.disposed then
+    if self.check_request then effects.notify("Waiting for the current environment request to finish") end
+    return
+  end
   if not self then
-    if nb.program.model.env_request then return effects.notify("Waiting for the current environment request to finish") end
     self = setmetatable({ nb = nb, buffers = {}, mode = "rows" }, Panel)
     nb.env = self
     self:mount()
+    nb.program.on_host_change = function()
+      if nb.program.stopped then
+        self:dispose()
+        nb.env, nb.program.on_host_change = nil, nil
+      elseif self.check_request then
+        self.check_request()
+      end
+    end
   end
   if self.win and api.nvim_win_is_valid(self.win) then api.nvim_set_current_win(self.win); return end
   self.win = palette.open(self.buffers[self.mode], { resize = function() self:draw() end })
