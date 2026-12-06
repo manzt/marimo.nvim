@@ -698,6 +698,26 @@ return {
     t.eq({ "x = 2", 0 }, { model.drafts.a.text, #model.undo })
   end,
 
+  ["a rename retries against new host source but respects a competing name"] = function()
+    local model = t.live()
+    update(model, Msg.opened_editor("a"))
+    update(model, Msg.changed_draft("a", "x = 2  # unsent"))
+    local request = update(model, Msg.invoked_rename_cell("a", "_", "load_data"))[1]
+    t.eq("x = 1", request.body.changes[1].cell.code)
+    local newer = t.cell("a", "x = 3", 2)
+    newer.config.hide_code = true
+    local stale = problem("precondition-failed", { document = t.document({ "a", "b" }, 2), cell = newer })
+    local retry = update(model, request.reply(stale))[1].body.changes[1]
+    t.eq({ "a-2", "x = 3", true, "load_data" }, { retry.base_etag, retry.cell.code, retry.cell.config.hide_code, retry.cell.name })
+    t.eq("x = 2  # unsent", model.drafts.a.text)
+
+    model = t.live()
+    request = update(model, Msg.invoked_rename_cell("a", "_", "load_data"))[1]
+    newer.name = "other_name"
+    t.eq({ "notify" }, kinds(update(model, request.reply(stale))))
+    t.eq(0, #model.undo)
+  end,
+
   ["a duplicate copies what the user sees"] = function()
     local model = t.live()
     update(model, Msg.opened_editor("a"))

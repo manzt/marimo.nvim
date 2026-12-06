@@ -45,6 +45,7 @@ local function define_highlights()
   local border = api.nvim_get_hl(0, { name = "FloatBorder", link = false })
   api.nvim_set_hl(0, "MarimoCellBorder", { default = true, link = "NonText" })
   api.nvim_set_hl(0, "MarimoCellBorderSelected", border.fg and { default = true, fg = border.fg } or { default = true, link = "Function" })
+  api.nvim_set_hl(0, "MarimoCellName", { default = true, link = "Normal" })
   api.nvim_set_hl(0, "MarimoRun", { default = true, link = "Special" })
   api.nvim_set_hl(0, "MarimoMinimapAccent", { default = true, link = "Function" })
   api.nvim_set_hl(0, "MarimoMinimapMuted", { default = true, link = "Comment" })
@@ -367,6 +368,9 @@ function Notebook:top_edge(span, width, hl)
   local cell = frame.cells[span.id]
   local run = span.id == self.selected and frame.can_run
   local labels = {} ---@type marimo.Chunk[]
+  if cell.name and cell.name ~= "" and cell.name ~= "_" and cell.name ~= "__" then
+    labels[#labels + 1] = { cell.name, "MarimoCellName" }
+  end
   if cell.changed then labels[#labels + 1] = { "changed", "MarimoChanged" } end
   local count = #cell.diagnostics
   for _, items in pairs(cell.served) do count = count + #items end
@@ -684,7 +688,8 @@ function M.create(program)
   vim.bo[buf].buftype = "acwrite"
   vim.bo[buf].bufhidden = "hide"
   api.nvim_buf_set_name(buf, self.uri .. "/notebook")
-  keymaps.notebook(self) -- FileType handlers can now replace or remove defaults.
+  local group = api.nvim_create_augroup("marimo-notebook-" .. buf, { clear = true })
+  keymaps.notebook(self, group) -- FileType handlers can now replace or remove defaults.
   vim.bo[buf].filetype = "marimo-notebook"
   vim.bo[buf].syntax = "python"
   api.nvim_set_current_buf(buf)
@@ -692,7 +697,6 @@ function M.create(program)
   -- Until the terminal says it draws images, cells only note that one is there.
   images.detect(function() program:schedule_render() end)
 
-  local group = api.nvim_create_augroup("marimo-notebook-" .. buf, { clear = true })
   local function on(event, callback) api.nvim_create_autocmd(event, { group = group, buffer = buf, callback = callback }) end
   on("Syntax", function() if self.frame then output_syntax(buf, self.frame.spans) end end)
   on("BufWriteCmd", function() self:save(vim.v.cmdbang == 1 and "" or nil) end)

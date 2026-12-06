@@ -571,6 +571,46 @@ return {
     t.eq({}, labels())
   end,
 
+  ["renaming uses the selected cell and preserves its source and LSP rename mapping"] = function()
+    local program = attach()
+    local nb = program.ui
+    local host = t.host(program, client, { "a", "b", "c" })
+    local original, answer = vim.ui.input, nil
+    local default
+    vim.ui.input = function(opts, cb) default, answer = opts.default, cb end
+    local ok, err = pcall(function()
+      keys("grn")
+      t.eq("_", default)
+      keys("j") -- the prompt still belongs to cell a
+      answer("load_data")
+      local change = host.requests[1].body.changes[1]
+      t.eq({ "replace_cell", "a-1", "a", "load_data", "x = 1" },
+        { change.kind, change.base_etag, change.cell.id, change.cell.name, change.cell.code })
+      t.eq("load_data", nb.frame.cells.a.name)
+      keys("u")
+      t.eq("_", nb.frame.cells.a.name)
+      keys("<C-r>")
+      keys("gg<leader>mm<CR>")
+      local cell_buf = api.nvim_get_current_buf()
+      -- User configs often install their rename key when a server attaches.
+      vim.keymap.set("n", "<F2>", vim.lsp.buf.rename, { buffer = cell_buf })
+      api.nvim_exec_autocmds("LspAttach", { buffer = cell_buf })
+      assert(vim.wait(1000, function()
+        return api.nvim_buf_call(nb.buf, function() return vim.fn.maparg("<F2>", "n") end) == "<Cmd>MarimoRename<CR>"
+      end))
+      keys("<Esc><C-w>l<F2>")
+      t.eq("load_data", default)
+      answer(nil)
+      t.eq(3, #host.requests)
+      keys("f<CR>")
+      t.eq(vim.lsp.buf.rename, vim.fn.maparg("<F2>", "n", false, true).callback)
+      vim.cmd.MarimoRename("_")
+      t.eq("_", nb.frame.cells.a.name)
+    end)
+    vim.ui.input = original
+    assert(ok, err)
+  end,
+
   ["a cell waiting for a kernel says so on its top edge, and the status is there for a statusline"] = function()
     local program = attach()
     local nb = program.ui

@@ -6,6 +6,7 @@
 local api = vim.api
 local Msg = require("marimo.app.msg")
 local edits = require("marimo.ui.cell_edits")
+local uri = require("marimo.lib.uri")
 
 local M = {}
 
@@ -39,6 +40,53 @@ end
 
 local leader_keys = { Variables = "v", Diagnostics = "e" }
 local run_keys = { Run = "<C-CR>", RunNext = "<S-CR>" }
+
+local function bind_rename(nb, buf, current)
+  local desc = "Rename the cell"
+  api.nvim_buf_create_user_command(buf, "MarimoRename", function(args)
+    local id = current()
+    local cell = id and nb.frame and nb.frame.cells[id]
+    if not cell or not cell.editable then return require("marimo.effects").notify("Select an editable cell") end
+    local function submit(value)
+      if value == nil then return end
+      local name = vim.trim(value)
+      if name == "" then name = "_" end
+      if name ~= cell.name then nb:edit_cells(Msg.invoked_rename_cell(id, cell.name, name)) end
+    end
+    if args.args ~= "" then return submit(args.args) end
+    vim.ui.input({ prompt = "Cell name: ", default = cell.name }, submit)
+  end, { desc = desc, nargs = "?" })
+end
+
+-- Notebook views can use the same rename keys as their source. LspAttach
+-- mappings may only become available when the first Python cell is opened.
+local function inherit_rename(nb, buf, group)
+  local seen = {}
+  local function copy(mappings)
+    for _, map in ipairs(api.nvim_buf_get_keymap(buf, "n")) do seen[map.lhs] = true end
+    for _, map in ipairs(mappings) do
+      -- Neovim's built-in grn wraps the function so LSP can load lazily.
+      if not seen[map.lhs] and (map.callback == vim.lsp.buf.rename or (map.lhs == "grn" and map.desc == "vim.lsp.buf.rename()")) then
+        vim.keymap.set("n", map.lhs, "<Cmd>MarimoRename<CR>", { buffer = buf, desc = "marimo: Rename the cell" })
+        seen[map.lhs] = true
+      end
+    end
+  end
+  local file = nb.program.model.book.file
+  local source = file and uri.buffer(file)
+  if source then copy(api.nvim_buf_get_keymap(source, "n")) end
+  for _, cell in pairs(nb.editors) do
+    if api.nvim_buf_is_loaded(cell.buf) then copy(api.nvim_buf_get_keymap(cell.buf, "n")) end
+  end
+  copy(api.nvim_get_keymap("n"))
+  api.nvim_create_autocmd("LspAttach", { group = group, callback = function(event)
+    local name = api.nvim_buf_get_name(event.buf)
+    if name ~= file and not uri.cell_id(nb.uri, name) then return end
+    vim.schedule(function()
+      if api.nvim_buf_is_valid(buf) and api.nvim_buf_is_loaded(event.buf) then copy(api.nvim_buf_get_keymap(event.buf, "n")) end
+    end)
+  end })
+end
 
 local function bind_minimap_toggle(nb, buf)
   api.nvim_buf_create_user_command(buf, "MarimoMinimap", function()
@@ -113,9 +161,10 @@ end
 --- Install commands and mappings in the sidebar's scratch buffer.
 ---@param nb marimo.ui.Notebook
 ---@param buf integer Minimap buffer ID.
+---@param group integer Autocommands removed when the sidebar closes.
 ---@param preview fun(): integer? Reveal the sidebar row and return its notebook window.
 ---@param toggle_dependencies fun() Switch between the overview and the current cell's dependencies.
-function M.minimap(nb, buf, preview, toggle_dependencies)
+function M.minimap(nb, buf, group, preview, toggle_dependencies)
   bind_minimap_toggle(nb, buf)
   api.nvim_buf_create_user_command(buf, "MarimoHelp", function()
     help(buf, table.concat({
@@ -137,12 +186,15 @@ function M.minimap(nb, buf, preview, toggle_dependencies)
       if win then action(win) end
     end, { buffer = buf, desc = "marimo: " .. desc })
   end
-  bind_cell_edits(nb, buf, map, function() return nb.frame and nb.frame.order[vim.fn.line(".")] end)
+  local function current() return nb.frame and nb.frame.order[vim.fn.line(".")] end
+  bind_cell_edits(nb, buf, map, current)
+  bind_rename(nb, buf, current)
   map("f", api.nvim_set_current_win, "Return to the previewed cell")
   map("<CR>", toggle_dependencies, "Toggle the overview and dependency view")
   for _, key in ipairs({ "q", "<Esc>" }) do
     vim.keymap.set("n", key, "<Cmd>MarimoMinimap<CR>", { buffer = buf, desc = "marimo: Close the minimap" })
   end
+  inherit_rename(nb, buf, group)
 end
 
 --- Commands and keys that work in both the notebook and a cell.
@@ -168,6 +220,7 @@ local function common(nb, buf, current)
   end
   command("Help", "Show keys and commands for this buffer", function() help(buf) end)
   bind_minimap_toggle(nb, buf)
+  bind_rename(nb, buf, current)
   command("Run", "Run this cell", on_cell(function(id) program:dispatch(Msg.invoked_run_cell(id, false)) end))
   command("RunNext", "Run and advance to the next cell", on_cell(function(id) program:dispatch(Msg.invoked_run_cell(id, true)) end))
   command("RunStale", "Run cells that need running", function() program:dispatch(Msg.invoked_run_stale()) end)
@@ -200,7 +253,8 @@ end
 
 --- Keys for the notebook buffer, where the cursor selects a cell.
 ---@param nb marimo.ui.Notebook
-function M.notebook(nb)
+---@param group integer Autocommands removed when the notebook closes.
+function M.notebook(nb, group)
   local buf = nb.buf
   local editor = require("marimo.ui.editor")
   local function current()
@@ -293,6 +347,7 @@ function M.notebook(nb)
   end
 
   bind_cell_edits(nb, buf, map, current)
+  inherit_rename(nb, buf, group)
 end
 
 --- Keys for a cell buffer, shown in the editor window.

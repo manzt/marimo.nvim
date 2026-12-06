@@ -98,6 +98,8 @@ function M.host(program, client, order)
       for _, change in ipairs(request.body and request.body.changes or {}) do
         if change.kind == "create_cell" or change.kind == "replace_cell" then
           local cell = M.cell(change.cell.id, change.cell.code, host.version)
+          cell.name = change.cell.name or "_"
+          cell.config = change.cell.config or cell.config
           if change.kind == "create_cell" then host.order[#host.order + 1] = cell.id end
           touched[cell.id] = { etag = cell.etag, version = cell.version, code_fingerprint = cell.code_fingerprint }
           events[#events + 1] = { name = "cell", data = { cell = cell, request_id = key } }

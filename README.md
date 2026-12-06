@@ -28,6 +28,10 @@ This works for new and existing `.py`, `.md`, `.markdown`, and `.qmd` files.
 For an unnamed buffer, run `:file notebook.py` first.
 
 - `:MarimoHelp` lists the commands and keybindings for the current buffer.
+- `:MarimoRename` opens a prompt with the current cell name. Confirm to send
+  the name to the host, or clear it to return to `_`. Use `:w` to save the notebook.
+  The notebook and minimap also recognize direct mappings to `vim.lsp.buf.rename`
+  from the source file or its cells. Inside Python code, those keys rename symbols.
 - `:MarimoMinimap` opens a sidebar beside the notebook and keeps your cursor in place.
   Move into the sidebar to search for a cell, trace its dependencies, or rearrange cells.
   Run the command again to close it.

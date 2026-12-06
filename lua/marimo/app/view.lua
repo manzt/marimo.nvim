@@ -24,6 +24,7 @@ local M = {}
 ---@field target? "header" Source locations are relative to the cell; a header belongs to the notebook.
 
 ---@class marimo.CellView
+---@field name string The cell's name as reported by the host.
 ---@field lines string[] Cell source.
 ---@field sign? { [1]: string, [2]: string } Gutter text and highlight.
 ---@field accent? "error"|"stale" The border accent for the displayed result.
@@ -318,6 +319,7 @@ function M.view(model)
     local needs_run = reason ~= nil and not (cell.config.disabled and reason == "inputs changed")
     local accent = failure and "error" or needs_run and "stale" or nil
     frame.cells[id] = {
+      name = cell.name,
       lines = source,
       sign = not failure and (waiting[id] and state ~= "conflict" and signs.queued or signs[state]) or nil,
       waiting = waiting[id] and (progress(model) or "waiting for kernel"):lower() or nil,
