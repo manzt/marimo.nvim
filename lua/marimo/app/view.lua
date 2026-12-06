@@ -8,6 +8,7 @@ local execution = require("marimo.app.execution")
 local freshness = require("marimo.app.freshness")
 local minimap = require("marimo.app.minimap")
 local text = require("marimo.lib.text")
+local time = require("marimo.lib.time")
 local uri = require("marimo.lib.uri")
 
 local M = {}
@@ -24,6 +25,9 @@ local M = {}
 ---@field target? "header" Source locations are relative to the cell; a header belongs to the notebook.
 
 ---@class marimo.CellView
+---@field name string The cell's name as reported by the host.
+---@field running_since? number Start of the current execution in Unix seconds.
+---@field elapsed? number Duration of the last completed execution in seconds.
 ---@field lines string[] Cell source.
 ---@field sign? { [1]: string, [2]: string } Gutter text and highlight.
 ---@field accent? "error"|"stale" The border accent for the displayed result.
@@ -315,11 +319,17 @@ function M.view(model)
       state = stale_reasons[reason] and "stale" or reason
     end
     local failure = result.display.failure
+    local latest = result.latest and result.latest.state
+    local started = latest and time.parse(latest.started_at)
+    local ended = latest and time.parse(latest.completed_at)
     local needs_run = reason ~= nil and not (cell.config.disabled and reason == "inputs changed")
     local accent = failure and "error" or needs_run and "stale" or nil
     frame.cells[id] = {
+      name = cell.name,
       lines = source,
-      sign = not failure and (waiting[id] and state ~= "conflict" and signs.queued or signs[state]) or nil,
+      running_since = model.phase == "live" and result.state == "running" and started or nil,
+      elapsed = not result.pending and not waiting[id] and started and ended and ended >= started and ended - started or nil,
+      sign = (not failure or result.pending or waiting[id]) and (waiting[id] and state ~= "conflict" and signs.queued or signs[state]) or nil,
       waiting = waiting[id] and (progress(model) or "waiting for kernel"):lower() or nil,
       diagnostics = diagnose(model, id, source, numbers, failure),
       accent = accent,

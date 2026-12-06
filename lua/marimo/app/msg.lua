@@ -275,6 +275,20 @@ function M.invoked_insert(anchor, above, cells, keep_selection)
   return { type = "invoked_insert", anchor = anchor, above = above, cells = cells, keep_selection = keep_selection }
 end
 
+---@class marimo.Msg.InvokedRenameCell
+---@field type "invoked_rename_cell"
+---@field id string
+---@field old_name string The name shown when the prompt opened.
+---@field name string
+
+---@param id string
+---@param old_name string
+---@param name string
+---@return marimo.Msg.InvokedRenameCell
+function M.invoked_rename_cell(id, old_name, name)
+  return { type = "invoked_rename_cell", id = id, old_name = old_name, name = name }
+end
+
 ---@class marimo.Msg.InvokedDuplicateCell
 ---@field type "invoked_duplicate_cell"
 ---@field id string
@@ -421,6 +435,7 @@ function M.dismissed_decision(decision) return { type = "dismissed_decision", de
 ---| marimo.Msg.InvokedInterrupt
 ---| marimo.Msg.InvokedInsert
 ---| marimo.Msg.InvokedDuplicateCell
+---| marimo.Msg.InvokedRenameCell
 ---| marimo.Msg.InvokedMoveCells
 ---| marimo.Msg.InvokedDeleteCells
 ---| marimo.Msg.InvokedUndo

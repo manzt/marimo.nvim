@@ -401,6 +401,7 @@ end
 ---@param steps marimo.Step[]
 ---@return table[] changes
 ---@return marimo.Step[] inverse
+---@return string? refusal
 local function plan(model, steps)
   local order = vim.deepcopy(model.doc.order)
   local unordered = vim.deepcopy(model.doc.order) -- what creating and deleting alone would leave
@@ -416,6 +417,21 @@ local function plan(model, steps)
         put(step.cell.id, step.after)
         unordered[#unordered + 1] = step.cell.id
         table.insert(inverse, 1, { kind = "remove", id = step.cell.id, keep_selection = step.keep_selection })
+      end
+    elseif step.kind == "rename" then
+      local cell = model.records.cell[step.id]
+      if not cell or cell.code == nil then return {}, {}, "The cell is no longer editable" end
+      if cell.name ~= step.name then
+        if cell.name ~= step.old_name then return {}, {}, "The cell name changed on the host" end
+        if step.name ~= "_" and step.name ~= "__" and step.name ~= "" then
+          for _, other in pairs(model.records.cell) do
+            if other.name == step.name then return {}, {}, "A cell is already named " .. step.name end
+          end
+        end
+        -- Only rename. A source draft stays local and rebases onto the new etag.
+        changes[#changes + 1] = { kind = "replace_cell", base_etag = cell.etag,
+          cell = { id = cell.id, name = step.name, code = cell.code, config = cell.config } }
+        table.insert(inverse, 1, { kind = "rename", id = cell.id, old_name = step.name, name = cell.name })
       end
     else
       local cell, at = model.records.cell[step.id], position(order, step.id)
@@ -453,7 +469,8 @@ end
 ---@param attempt? integer
 ---@return marimo.Cmd[]? cmds Nil when the steps change nothing.
 local function perform(model, steps, onto, attempt)
-  local changes, inverse = plan(model, steps)
+  local changes, inverse, refusal = plan(model, steps)
+  if refusal then return { Cmd.notify(refusal, "warn") } end
   if #changes == 0 then return nil end
   for _, step in ipairs(inverse) do
     -- The draft of a cell the user removes goes with it; undo holds its text.
@@ -479,7 +496,7 @@ local function restructure(model, steps)
   if refusal then return refusal end
   model.jump = nil
   local cmds = perform(model, steps, "undo")
-  if cmds then model.redo = {} end
+  if cmds and cmds[1].type == "request" then model.redo = {} end
   return cmds or {}
 end
 
@@ -544,6 +561,19 @@ function handlers.invoked_insert(model, msg)
     after = cell.id
   end
   return restructure(model, steps)
+end
+
+-- Marimo serializes a named cell as a Python function in the notebook file.
+local reserved_names = vim.split(
+  "False None True and as assert async await break class continue def del elif else except finally for from global "
+  .. "if import in is lambda nonlocal not or pass raise return try while with yield app marimo setup", " ")
+
+function handlers.invoked_rename_cell(model, msg)
+  if msg.id == "setup" then return { Cmd.notify("The setup cell has a fixed name", "warn") } end
+  if not msg.name:match("^[A-Za-z_][A-Za-z0-9_]*$") or vim.list_contains(reserved_names, msg.name) then
+    return { Cmd.notify("Choose a Python cell name such as load_data, or _ for an unnamed cell", "warn") }
+  end
+  return restructure(model, { { kind = "rename", id = msg.id, old_name = msg.old_name, name = msg.name } })
 end
 
 function handlers.invoked_duplicate_cell(model, msg)

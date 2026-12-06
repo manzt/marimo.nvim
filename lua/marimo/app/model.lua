@@ -34,8 +34,10 @@ local M = {}
 ---@field console table<string, marimo.protocol.Console>
 
 ---@class marimo.Step One change to the notebook's cells. A list of them is made, and taken back, as one.
----@field kind "insert"|"remove"|"place"
----@field id? string The cell to remove or place.
+---@field kind "insert"|"remove"|"place"|"rename"
+---@field id? string The cell to remove, place, or rename.
+---@field old_name? string Name observed before a rename.
+---@field name? string Name to give the cell.
 ---@field cell? marimo.protocol.CellInput The cell to insert.
 ---@field keep_selection? boolean Insert without selecting the new cell.
 ---@field after? string The cell an inserted or placed cell goes below; "" puts it first.

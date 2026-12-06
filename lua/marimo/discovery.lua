@@ -7,6 +7,7 @@
 
 local uv = vim.uv
 local client = require("marimo.protocol.client")
+local time = require("marimo.lib.time")
 
 local M = {}
 
@@ -35,16 +36,6 @@ local function private(stat)
   return stat.uid == uv.getuid() and bit.band(stat.mode, 63) == 0 -- no group or other bits
 end
 
---- Seconds since the epoch for a UTC calendar time.
-local function epoch(year, month, day, hour, minute, second)
-  local y = month <= 2 and year - 1 or year
-  local era = math.floor(y / 400)
-  local yoe = y - era * 400
-  local doy = math.floor((153 * (month + (month > 2 and -3 or 9)) + 2) / 5) + day - 1
-  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
-  return (era * 146097 + doe - 719468) * 86400 + hour * 3600 + minute * 60 + second
-end
-
 local months = { Jan = 1, Feb = 2, Mar = 3, Apr = 4, May = 5, Jun = 6, Jul = 7, Aug = 8, Sep = 9, Oct = 10, Nov = 11, Dec = 12 }
 
 --- Whether the process that wrote a record is still running.
@@ -61,11 +52,9 @@ local function running(process)
   local month, day, hour, minute, second, year, state =
     result.stdout:match("^%a+ (%a+) +(%d+) (%d+):(%d+):(%d+) (%d+)%s+(%S+)")
   if not month or state:match("^[ZX]") then return false end
-  local started = epoch(tonumber(year), months[month], tonumber(day), tonumber(hour), tonumber(minute), tonumber(second))
-  local y, mo, d, h, mi, s = process.started_at:match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):([%d%.]+)Z$")
-  if not y then return false end
-  local claimed = epoch(tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(s))
-  return math.abs(started - claimed) < 1 -- ps reports whole seconds
+  local started = time.epoch(tonumber(year), months[month], tonumber(day), tonumber(hour), tonumber(minute), tonumber(second))
+  local claimed = time.parse(process.started_at)
+  return claimed ~= nil and math.abs(started - claimed) < 1 -- ps reports whole seconds
 end
 
 local function loopback(url)

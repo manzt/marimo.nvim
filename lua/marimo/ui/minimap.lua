@@ -206,11 +206,11 @@ function M.toggle(nb)
     end
     return source_win
   end
-  require("marimo.ui.keymaps").minimap(nb, buf, preview, function()
+  local group = api.nvim_create_augroup("marimo-minimap-" .. buf, { clear = true })
+  require("marimo.ui.keymaps").minimap(nb, buf, group, preview, function()
     sidebar.show_dependencies = not sidebar.show_dependencies
     M.draw(nb)
   end)
-  local group = api.nvim_create_augroup("marimo-minimap-" .. buf, { clear = true })
   api.nvim_create_autocmd("CursorMoved", { group = group, buffer = buf, callback = function() preview() end })
   api.nvim_create_autocmd("WinEnter", { group = group, buffer = buf, callback = function()
     if nb.float and nb.float.parent == source_win then require("marimo.ui.editor").close(nb) end
