@@ -37,7 +37,7 @@ local function help(buf, intro)
   require("marimo.effects").show("marimo help", table.concat(lines, "\n"))
 end
 
-local leader_keys = { Run = "r", Variables = "v", Diagnostics = "e" }
+local leader_keys = { Variables = "v", Diagnostics = "e" }
 local run_keys = { Run = "<C-CR>", RunNext = "<S-CR>" }
 
 local function bind_minimap_toggle(nb, buf)
