@@ -123,6 +123,18 @@ function Notebook:at(row)
   if last and row == last.last + 1 then return last, #spans end
 end
 
+--- Translate a notebook cursor position to a position in an editable cell.
+--- Borders, output, and read-only cells have no editing destination.
+---@param pos integer[] One-based row and zero-based byte column.
+---@return string? id
+---@return integer[]? cursor
+function Notebook:source_at(pos)
+  local span = self.frame and self.frame.framed_rows[pos[1]]
+  if span and pos[1] >= span.first and pos[1] < span.bottom and self.frame.cells[span.id].editable then
+    return span.id, { pos[1] - span.first + 1, pos[2] }
+  end
+end
+
 --- Find a window showing the notebook. Prefer the current window, the parent
 --- of the active cell editor, or the source window of the active minimap.
 ---@return integer?
@@ -687,6 +699,7 @@ function M.create(program)
   on("BufWinEnter", function() self:fold(api.nvim_get_current_win()) end)
   on("WinEnter", function() -- the user is at the notebook, in whichever window of it
     if self.float and api.nvim_get_current_win() ~= self.float.win then editor.close(self) end
+    jumps.entered_notebook(self)
   end)
   on("CursorMoved", function() self:reselect() end)
   on("ModeChanged", function(event)

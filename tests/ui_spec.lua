@@ -976,6 +976,46 @@ return {
     t.eq({ parent, "b" }, { api.nvim_get_current_win(), nb:current() })
   end,
 
+  ["editing a search match uses its source position even in a previously opened cell"] = function()
+    local nb = attach().ui
+    keys("j<CR>G<Esc>gg")
+    keys("/y \\* 2<CR><CR>")
+    t.eq({ "b", { 2, 4 } }, { nb.float.id, api.nvim_win_get_cursor(0) })
+    keys("G<Esc>gg")
+    keys("/y \\* 2<CR>i!<Esc>")
+    t.eq("z = !y * 2", api.nvim_get_current_line())
+  end,
+
+  ["choosing a notebook source location opens the cell in Normal mode"] = function()
+    local nb = attach().ui
+    local row = nb.frame.by_id.b.first + 1
+    vim.fn.setloclist(0, { { bufnr = nb.buf, lnum = row, col = 5, text = "check y" } })
+    vim.cmd.lopen()
+    keys("<CR>")
+    assert(vim.wait(500, function() return nb.float ~= nil end))
+    t.eq({ "b", "n", { 2, 4 } }, { nb.float.id, vim.fn.mode(), api.nvim_win_get_cursor(0) })
+    keys("<C-o>")
+    assert(vim.wait(500, function() return nb.float == nil end))
+    t.eq({ nb.buf, { 1, 0 } }, { api.nvim_get_current_buf(), api.nvim_win_get_cursor(0) })
+  end,
+
+  ["a jump from a cell to notebook source reuses the editor window"] = function()
+    local nb = attach().ui
+    keys("<CR>ll")
+    local float = nb.float.win
+    vim.cmd("normal! m'")
+    api.nvim_win_set_buf(float, nb.buf)
+    -- Telescope records the origin in the destination buffer before moving.
+    vim.cmd("normal! m'")
+    api.nvim_win_set_cursor(float, { nb.frame.by_id.b.first + 1, 4 })
+    assert(vim.wait(500, function() return nb.float and nb.float.id == "b" end))
+    t.eq({ float, { 2, 4 } }, { api.nvim_get_current_win(), api.nvim_win_get_cursor(0) })
+    t.eq(nil, nb.away)
+    keys("<C-o>")
+    assert(vim.wait(500, function() return nb.float and nb.float.id == "a" end))
+    t.eq({ float, { 1, 2 } }, { api.nvim_get_current_win(), api.nvim_win_get_cursor(0) })
+  end,
+
   ["a buffer another window already shows leaves the editor's window all the same"] = function()
     local nb = attach().ui
     local other = api.nvim_create_buf(true, false)
