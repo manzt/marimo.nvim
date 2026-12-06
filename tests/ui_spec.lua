@@ -99,7 +99,8 @@ return {
     keys("k")
     vim.cmd.doautocmd("CursorMoved")
     t.eq({ win, "a" }, { api.nvim_get_current_win(), nb.selected })
-    keys("/^z<CR>")
+    keys('/^z<CR>"ayy')
+    t.eq("z\n", vim.fn.getreg("a"), "yanking an offscreen search result honors the named register")
     vim.cmd.doautocmd("CursorMoved")
     vim.cmd.redraw()
     t.eq({ win, "c" }, { api.nvim_get_current_win(), nb.selected })
@@ -253,6 +254,9 @@ return {
     vim.keymap.del("n", "dd", { buffer = nb.buf })
     local overview = help()
     assert(overview:find(":MarimoAdd", 1, true))
+    assert(overview:find(":MarimoDuplicate", 1, true))
+    t.eq("", vim.fn.maparg("<LocalLeader>a", "n"))
+    t.eq("", vim.fn.maparg("<LocalLeader>d", "n"))
     assert(overview:match("yy%s+Yank the cell"))
     assert(not overview:match("dd%s+Delete the cell"))
     keys("<CR>")
@@ -770,18 +774,76 @@ return {
     t.eq(fg("MarimoStale"), fg("MarimoCellBorderStaleSelected"))
   end,
 
-  ["o adds a cell below and what is typed next goes into it"] = function()
+  ["b and a create cells below and above in the overview and enter Insert mode"] = function()
     local program = attach()
     local nb = program.ui
     local host = t.host(program, client, { "a", "b", "c" })
-    keys("oz = 5<Esc>")
+    keys("bz = 5<Esc>")
     local id = host.order[2]
     t.eq({ 4, "a" }, { #host.order, host.order[1] })
     t.eq({ id, { "z = 5" } }, { nb.float and nb.float.id, api.nvim_buf_get_lines(0, 0, -1, false) })
     keys("<Esc>")
-    keys("Oq<Esc>")
-    t.eq(nb.float.id, host.order[2], "O adds above")
+    keys("aq<Esc>")
+    t.eq(nb.float.id, host.order[2], "a adds above")
     t.eq(id, host.order[3])
+  end,
+
+  ["o and O edit existing neighbors and stop at the notebook edges"] = function()
+    local program = attach()
+    local nb = program.ui
+    local host = t.host(program, client, { "a", "b", "c" })
+    keys("O")
+    t.eq(nil, nb.float, "nothing above the first cell")
+    keys("2omark<Esc>")
+    t.eq({ "c", "markz" }, { nb.float.id, api.nvim_get_current_line() })
+    keys("<Esc>o")
+    t.eq(nil, nb.float, "nothing below the last cell")
+    keys("Omark<Esc>")
+    t.eq({ "b", "marky = x + 1" }, { nb.float.id, api.nvim_get_current_line() })
+    t.eq({ "a", "b", "c" }, host.order)
+  end,
+
+  ["a minimap search and Visual move reorder cells before opening a new cell for typing"] = function()
+    local program = attach()
+    local nb = program.ui
+    local host = t.host(program, client, { "a", "b", "c" })
+    keys("<leader>mm<C-w>l<CR>/^y<CR>Vj[e")
+    local sidebar = nb.minimap
+    t.eq({ "b", "c", "a" }, host.order)
+    t.eq({ sidebar.win, false, "c", 2 }, { api.nvim_get_current_win(), sidebar.show_dependencies, nb.selected, vim.fn.line(".") })
+    keys("u")
+    t.eq({ "a", "b", "c" }, host.order, "one undo restores the whole block")
+    keys("<C-r>oanswer = 42<Esc>")
+    t.eq({ "b", "c", nb.float.id, "a" }, host.order)
+    t.eq({ "answer = 42" }, api.nvim_buf_get_lines(0, 0, -1, false))
+  end,
+
+  ["minimap registers contain cell source and keep yanks apart from deletes"] = function()
+    local program = attach()
+    local nb = program.ui
+    local host = t.host(program, client, { "a", "b", "c" })
+    keys("<leader>mm<C-w>l2yyGdd")
+    keys('"0P')
+    local pasted_b = host.order[3]
+    t.eq({ { "x = 1" }, { "y = x + 1", "z = y * 2", "y" } }, { nb.frame.by_id[host.order[2]].lines, nb.frame.by_id[host.order[3]].lines })
+    keys('ggVj"ad')
+    t.eq({ pasted_b, "b" }, host.order)
+    t.eq("x = 1\nx = 1\n", vim.fn.getreg("a"))
+    t.eq("z\n", vim.fn.getreg("2"))
+    t.eq(nb.minimap.win, api.nvim_get_current_win())
+  end,
+
+  ["counted blank cells keep the cursor on the anchor before editing from the minimap"] = function()
+    local program = attach()
+    local nb = program.ui
+    local host = t.host(program, client, { "a", "b", "c" })
+    keys("<leader>mm<C-w>lj2[<Space>")
+    t.eq({ 5, "a", "b", 4 }, { #host.order, host.order[1], nb.selected, vim.fn.line(".") })
+    keys("u<C-r>")
+    t.eq({ "b", 4 }, { nb.selected, vim.fn.line(".") }, "redo keeps the cursor on the original cell")
+    keys("]<Space>ihello<Esc>")
+    t.eq({ 6, "b", "c" }, { #host.order, nb.float.id, host.order[6] })
+    t.eq("helloy = x + 1", api.nvim_get_current_line())
   end,
 
   ["dd deletes a cell without asking, u brings it back, and p pastes it"] = function()
@@ -825,6 +887,9 @@ return {
     vim.fn.setreg('"', "import os\nos.getcwd()")
     keys("p")
     t.eq({ "import os", "os.getcwd()" }, nb.frame.by_id[host.order[3]].lines, "plain text is pasted as one cell")
+    local last = host.order[#host.order]
+    keys("G[e")
+    t.eq({ last, last }, { host.order[#host.order - 1], nb:current() }, "moving the last cell from below its output follows it")
   end,
 
   ["named registers keep their own cell boundaries"] = function()

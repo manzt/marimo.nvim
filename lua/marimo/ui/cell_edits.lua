@@ -1,14 +1,16 @@
--- Structural edits from the notebook overview. The caller supplies the cells,
+-- Structural edits from the notebook or minimap. The caller supplies the cells,
 -- register, and count while they still describe the key or Ex command.
 local Msg = require("marimo.app.msg")
 local M = {}
 
----@type table<string, { text: string, cells: string[] }>
+---@type table<string, string[]>
 local yanks = {}
 
-local function register_name(register)
-  if register == '"' then return vim.fn.getreginfo('"').points_to or "0" end
-  return register:lower()
+-- Vim or another plugin can replace a register between a cell yank and a put.
+local function register_cells(register, text)
+  local name = register == '"' and vim.fn.getreginfo('"').points_to or register:lower()
+  local cells = yanks[name]
+  if cells and table.concat(cells, "\n") .. "\n" == text then return cells end
 end
 
 local function fresh_id() return "c" .. vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime())):sub(1, 12) end
@@ -16,10 +18,14 @@ local function fresh_id() return "c" .. vim.fn.sha256(vim.fn.tempname() .. tostr
 ---@param nb marimo.ui.Notebook
 ---@param anchor string?
 ---@param above boolean
----@return string? id The new cell, once it appears in the notebook.
-function M.add(nb, anchor, above)
-  local id = fresh_id()
-  nb:edit_cells(Msg.invoked_insert(anchor or "", above, { { id = id, code = "" } }))
+---@param count? integer Number of blank cells to insert.
+---@param keep_selection? boolean Keep the cursor on the original cell.
+---@return string? id The first new cell, once it appears in the notebook.
+function M.add(nb, anchor, above, count, keep_selection)
+  local cells = {}
+  for _ = 1, count or 1 do cells[#cells + 1] = { id = fresh_id(), code = "" } end
+  nb:edit_cells(Msg.invoked_insert(anchor or "", above, cells, keep_selection))
+  local id = cells[1].id
   if nb.frame and nb.frame.by_id[id] then return id end
 end
 
@@ -27,35 +33,45 @@ end
 ---@param id string?
 function M.duplicate(nb, id) nb:edit_cells(Msg.invoked_duplicate_cell(id or "", fresh_id())) end
 
---- Keep cell divisions alongside the text last written to a Vim register.
----@param nb marimo.ui.Notebook
----@param ids string[]
----@param register string
-function M.yank(nb, ids, register)
-  if #ids == 0 then return end
+-- A cell register holds linewise text for other buffers and the original
+-- cell boundaries for a later put in any notebook.
+local function store_cells(nb, ids, register, deleting)
   local cells = {}
   for _, id in ipairs(ids) do
     cells[#cells + 1] = table.concat(nb.frame.by_id[id].lines, "\n")
   end
   local text = table.concat(cells, "\n") .. "\n"
-  vim.fn.setreg(register, text, "l")
-  local name = register_name(register)
-  local stored, previous = vim.fn.getreg(register), yanks[name]
-  -- An uppercase register appends. Keep earlier boundaries if its text still matches.
-  if previous and register:match("^[A-Z]$") and stored == previous.text .. text then
-    cells = vim.list_extend(previous.cells, cells)
-    text = stored
+  local function write(target)
+    local name = target:lower()
+    local previous = target ~= name and register_cells(target, vim.fn.getreg(target))
+    vim.fn.setreg(target, text, "l")
+    yanks[name] = previous and vim.list_extend(vim.list_slice(previous), cells) or cells
   end
-  yanks[name] = stored == text and { text = text, cells = cells } or nil
+  if deleting then
+    -- Vim writes a named register first, then rotates the numbered deletes.
+    if register ~= '"' then write(register) end
+    for i = 9, 2, -1 do
+      local to, from = tostring(i), tostring(i - 1)
+      vim.fn.setreg(to, vim.fn.getreginfo(from))
+      yanks[to] = yanks[from]
+    end
+    register = "1"
+  elseif register == '"' then
+    register = "0"
+  end
+  write(register)
+  vim.fn.setreg('"', { points_to = register:lower() })
 end
 
+--- Yank or delete whole cells using the register selected for the operator.
 ---@param nb marimo.ui.Notebook
+---@param operator "y"|"d"
 ---@param ids string[]
 ---@param register string
-function M.delete(nb, ids, register)
+function M.apply_operator(nb, operator, ids, register)
   if #ids == 0 then return end
-  M.yank(nb, ids, register)
-  nb:edit_cells(Msg.invoked_delete_cells(ids))
+  if register ~= "_" then store_cells(nb, ids, register, operator == "d") end
+  if operator == "d" then nb:edit_cells(Msg.invoked_delete_cells(ids)) end
 end
 
 ---@param nb marimo.ui.Notebook
@@ -66,8 +82,7 @@ end
 function M.put(nb, anchor, above, register, count)
   local text = vim.fn.getreg(register)
   if text == "" then return end
-  local yanked = yanks[register_name(register)]
-  local sources = yanked and yanked.text == text and yanked.cells or { (text:gsub("\n$", "")) }
+  local sources = register_cells(register, text) or { (text:gsub("\n$", "")) }
   local cells = {}
   for _ = 1, count do
     for _, code in ipairs(sources) do

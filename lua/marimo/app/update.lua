@@ -415,7 +415,7 @@ local function plan(model, steps)
         changes[#changes + 1] = { kind = "create_cell", cell = step.cell }
         put(step.cell.id, step.after)
         unordered[#unordered + 1] = step.cell.id
-        table.insert(inverse, 1, { kind = "remove", id = step.cell.id })
+        table.insert(inverse, 1, { kind = "remove", id = step.cell.id, keep_selection = step.keep_selection })
       end
     else
       local cell, at = model.records.cell[step.id], position(order, step.id)
@@ -434,6 +434,7 @@ local function plan(model, steps)
             kind = "insert",
             cell = { id = cell.id, code = code, name = cell.name, config = cell.config },
             after = before,
+            keep_selection = step.keep_selection,
           })
         end
       end
@@ -459,7 +460,7 @@ local function perform(model, steps, onto, attempt)
     if step.kind == "insert" then model.drafts[step.cell.id] = nil end
   end
   for _, step in ipairs(steps) do
-    if step.kind == "insert" and not model.jump then model.jump = step.cell.id end
+    if step.kind == "insert" and not step.keep_selection and not model.jump then model.jump = step.cell.id end
   end
   local list = model[onto]
   list[#list + 1] = inverse
@@ -539,7 +540,7 @@ function handlers.invoked_insert(model, msg)
   if at then after = msg.above and (order[at - 1] or "") or msg.anchor end
   local steps = {}
   for _, cell in ipairs(msg.cells) do
-    steps[#steps + 1] = { kind = "insert", cell = { id = cell.id, code = cell.code }, after = after }
+    steps[#steps + 1] = { kind = "insert", cell = cell, after = after, keep_selection = msg.keep_selection }
     after = cell.id
   end
   return restructure(model, steps)
@@ -552,14 +553,22 @@ function handlers.invoked_duplicate_cell(model, msg)
   return restructure(model, { { kind = "insert", cell = copy, after = msg.id } })
 end
 
-function handlers.invoked_move_cell(model, msg)
-  local order = vim.deepcopy(model.doc and model.doc.order or {})
-  local at = position(order, msg.id)
-  if not at then return {} end
-  local to = math.max(1, math.min(#order, at + msg.delta))
-  if to == at then return {} end
-  table.remove(order, at)
-  return restructure(model, { { kind = "place", id = msg.id, after = order[to - 1] or "" } })
+function handlers.invoked_move_cells(model, msg)
+  local order = model.doc and model.doc.order or {}
+  local ids = msg.ids
+  local first = position(order, ids[1])
+  if not first then return {} end
+  local target = math.max(1, math.min(#order - #ids + 1, first + msg.delta))
+  if target == first then return {} end
+  -- When moving down, the destination follows the last row the block crosses.
+  local after = order[target > first and target + #ids - 1 or target - 1] or ""
+  local steps = {}
+  for offset, id in ipairs(ids) do
+    if order[first + offset - 1] ~= id then return {} end -- The host reordered the selection.
+    steps[#steps + 1] = { kind = "place", id = id, after = after }
+    after = id
+  end
+  return restructure(model, steps)
 end
 
 function handlers.invoked_delete_cells(model, msg)
