@@ -46,11 +46,19 @@ api.nvim_create_autocmd({ "BufEnter", "BufReadPost", "BufFilePost" }, {
   callback = function(event) apply(event.buf) end,
 })
 api.nvim_create_autocmd("BufWipeout", { group = group, callback = function(event) held[event.buf] = nil end })
+
+--- Whether writing to this file would bypass a notebook that holds it.
+---@param file string
+---@return boolean
+function M.held(file) return holders[resolve(file)] ~= nil end
+
+-- Stop `:write!`, and writes from other buffers, from replacing the file. A
+-- Lua error here would be reported and the write would go ahead; only an
+-- uncaught Vim exception aborts it. A copy written elsewhere is allowed.
 api.nvim_create_autocmd("BufWritePre", {
   group = group,
-  callback = function(event)
-    if holders[M.path(event.buf) or ""] then error("marimo: use the live view to save this notebook", 0) end
-  end,
+  command = [[if v:lua.require'marimo.ui.source_lock'.held(expand('<afile>:p'))]]
+    .. [[ | throw 'marimo: save this file from its notebook' | endif]],
 })
 
 --- Whether a loaded buffer has unwritten changes to this file.
