@@ -62,7 +62,7 @@ function M.request(panel, payload, expected_runtime)
   local kernel = Model.kernel(model)
   if not model.ops["runtime.execute"] then return panel:receive({ error = "Host has not granted runtime.execute" }) end
   if model.phase ~= "live" or not kernel or kernel.state.status ~= "ready" then
-    return panel:receive({ error = "MarimoEnv needs a running kernel. Run a cell first." })
+    return panel:receive({ error = "MarimoEnv needs a running kernel. Use :MarimoStart in the notebook." })
   end
   local runtime_id = kernel.id
   if expected_runtime and runtime_id ~= expected_runtime then

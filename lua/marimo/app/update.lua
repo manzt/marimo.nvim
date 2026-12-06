@@ -55,7 +55,8 @@ local function submit(model, run)
     end
   end
   if #cells == 0 then return cmds end
-  local function reply(result) return Msg.got_run_reply(result, run) end
+  local generation = model.runtime_generation
+  local function reply(result) return Msg.got_run_reply(result, run, generation) end
   cmds[#cmds + 1] = Cmd.request("runtime.run", reply, { body = { cells = cells } })
   return cmds
 end
@@ -64,7 +65,9 @@ end
 ---@return marimo.Cmd
 local function start_runtime(model)
   local body = next(model.decisions) and { decisions = model.decisions } or vim.empty_dict()
-  return Cmd.request("runtime.start", Msg.got_start_reply, { body = body, timeout_ms = 120000 })
+  local generation = model.runtime_generation
+  local function reply(result) return Msg.got_start_reply(result, generation) end
+  return Cmd.request("runtime.start", reply, { body = body, timeout_ms = 120000 })
 end
 
 --- Act on the run that is waiting for a runtime: submit it once the runtime
@@ -249,6 +252,7 @@ end
 function handlers.got_save_reply(model, msg) return sync.got_save_reply(model, msg) end
 
 function handlers.got_run_reply(model, msg)
+  if msg.generation ~= model.runtime_generation then return {} end
   local result, run = msg.result, msg.run
   if result.ok then
     local record = result.data
@@ -270,18 +274,23 @@ function handlers.got_run_reply(model, msg)
 end
 
 function handlers.got_start_reply(model, msg)
+  if msg.generation ~= model.runtime_generation then return {} end
   local result = msg.result
   if result.ok then
     local runtime = result.data
     -- The stream can already have advanced past the start acknowledgement.
-    if runtime.state.status ~= "starting" or not model.records.runtime[runtime.id] then
+    local known = model.records.runtime[runtime.id]
+    if not known or (known.state.status == "starting" and runtime.state.status == "ready") then
       model.records.runtime[runtime.id] = runtime
     end
     if model.pending_run then model.pending_run.runtime = runtime.id end
     return resume_run(model)
   end
   for _, decision in ipairs(result.problem and result.problem.decisions or {}) do
-    if not model.decisions[decision.id] then return { Cmd.choose(decision.id, decision.prompt, decision.options) } end
+    if not model.decisions[decision.id] then
+      local function reply(option) return Msg.answered_start_decision(decision.id, option, msg.generation) end
+      return { Cmd.choose(decision.prompt, decision.options, reply) }
+    end
   end
   model.pending_run = nil
   return { Cmd.notify(result.message or "Could not start a runtime", "error") }
@@ -380,6 +389,15 @@ end
 
 function handlers.invoked_interrupt(model)
   return not_granted(model, "runtime.interrupt") or { Cmd.request("runtime.interrupt", Msg.got_reply) }
+end
+
+function handlers.invoked_runtime(model, msg)
+  local refusal = not_ready(model) or not_granted(model, msg.op)
+  if refusal then return refusal end
+  if msg.op == "runtime.start" then return { start_runtime(model) } end
+  model.pending_run = nil
+  model.runtime_generation = model.runtime_generation + 1
+  return { Cmd.request(msg.op, Msg.got_reply, { timeout_ms = 120000 }) }
 end
 
 -- The notebook's cells: adding, removing and moving them. Each change is a
@@ -675,14 +693,14 @@ function handlers.answered_input(model, msg)
     or { Cmd.request("input.reply", Msg.got_reply, { params = { input_id = msg.input }, body = { value = msg.value } }) }
 end
 
-function handlers.chose_option(model, msg)
+function handlers.answered_start_decision(model, msg)
+  if msg.generation ~= model.runtime_generation then return {} end
+  if not msg.option then
+    model.pending_run = nil
+    return { Cmd.notify("Runtime not started") }
+  end
   model.decisions[msg.decision] = msg.option
   return { start_runtime(model) }
-end
-
-function handlers.dismissed_decision(model)
-  model.pending_run = nil
-  return { Cmd.notify("Runtime not started") }
 end
 
 ---@param model marimo.Model

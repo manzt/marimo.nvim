@@ -40,7 +40,7 @@ M.book = {
   path = "demo.py",
   project = "tests",
   runtime = "offline",
-  operations = { "notebook.edit", "notebook.save", "notebook.open", "runtime.run", "runtime.start", "runtime.interrupt", "input.reply" },
+  operations = { "notebook.edit", "notebook.save", "notebook.open", "runtime.run", "runtime.start", "runtime.restart", "runtime.stop", "runtime.interrupt", "input.reply" },
 }
 
 --- A live model holding two cells, `a` then `b`.

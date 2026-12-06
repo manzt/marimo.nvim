@@ -722,6 +722,27 @@ return {
     assert(ok, err)
   end,
 
+  ["runtime commands in the notebook and its cells address the attached notebook"] = function()
+    local program = attach()
+    local requests = {}
+    client.request = function(host, request)
+      t.eq(program.model.book.host, host)
+      t.eq({ notebook_id = program.model.book.id }, request.params)
+      requests[#requests + 1] = { request.op, request.body }
+    end
+    local function lifecycle()
+      vim.cmd.MarimoStart()
+      vim.cmd.MarimoRestart()
+      vim.cmd.MarimoStop()
+    end
+    lifecycle()
+    keys("<CR>")
+    lifecycle()
+    local expected = { { "runtime.start", vim.empty_dict() }, { "runtime.restart" }, { "runtime.stop" } }
+    t.eq(vim.list_extend(vim.deepcopy(expected), expected), requests)
+    t.eq(nil, api.nvim_get_commands({}).MarimoStart)
+  end,
+
   ["kernel startup updates one Neovim progress message and leaves cell headers clear"] = function()
     local program = attach()
     local nb = program.ui
@@ -731,7 +752,10 @@ return {
       events[#events + 1] = { data.id, data.status, data.text[1], data.title }
     end })
     local ok, err = pcall(function()
-      program:dispatch(Msg.got_run_reply({ ok = false, problem = { type = "urn:marimo:problem:no-runtime" } }, { cells = { "b" } }))
+      client.request = function(_, request, reply)
+        if request.op == "runtime.run" then reply({ ok = false, problem = { type = "urn:marimo:problem:no-runtime" } }) end
+      end
+      program:dispatch(Msg.invoked_run_cell("b", false))
       local starting = runtime_event("starting", "Preparing the environment")
       program:dispatch(starting)
       program:dispatch(starting)

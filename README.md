@@ -27,6 +27,10 @@ Run `:MarimoEdit` to save the notebook and attach, starting a host if needed.
 
 - `:MarimoHelp` lists the commands and keybindings for the current buffer.
 - `:MarimoOpen` opens the host's web UI in the browser.
+- `:MarimoStart` starts the notebook's Python kernel without running any cells.
+  Use `:MarimoRestart` for a fresh kernel or `:MarimoStop` to shut it down.
+  Both cancel pending runs and clear Python state for everyone attached to
+  the notebook. The notebook stays open.
 - `:MarimoMinimap` lists cells and their dependencies in a separate panel.
 - `:MarimoEnv` edits the dependencies of a running uv or Pixi notebook sandbox.
   Expand a package in place to browse its dependencies. A gutter bar marks each

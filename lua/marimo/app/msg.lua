@@ -9,8 +9,7 @@
 --   began_, stopped_, left_,
 --   closed_
 --   invoked_                     the user ran a command or its key
---   answered_, chose_,           the user responded to a prompt
---   dismissed_
+--   answered_                    the user responded to a prompt
 --   diagnosed_, restarted_       a language server, or the editor's handling of them
 --
 -- A message never says what to do about it; that is `update`'s decision.
@@ -79,11 +78,13 @@ function M.got_save_reply(result) return { type = "got_save_reply", result = res
 ---@field type "got_run_reply"
 ---@field result marimo.Result
 ---@field run marimo.PendingRun
+---@field generation integer
 
 ---@param result marimo.Result
 ---@param run marimo.PendingRun
+---@param generation integer
 ---@return marimo.Msg.GotRunReply
-function M.got_run_reply(result, run) return { type = "got_run_reply", result = result, run = run } end
+function M.got_run_reply(result, run, generation) return { type = "got_run_reply", result = result, run = run, generation = generation } end
 
 ---@class marimo.Msg.GotEnvironmentReply The host answered a request to ask the kernel which Python it runs in. The answer itself comes on the stream.
 ---@field type "got_environment_reply"
@@ -130,10 +131,12 @@ function M.restarted_servers() return { type = "restarted_servers" } end
 ---@class marimo.Msg.GotStartReply The host answered a request to start a runtime.
 ---@field type "got_start_reply"
 ---@field result marimo.Result
+---@field generation integer
 
 ---@param result marimo.Result
+---@param generation integer
 ---@return marimo.Msg.GotStartReply
-function M.got_start_reply(result) return { type = "got_start_reply", result = result } end
+function M.got_start_reply(result, generation) return { type = "got_start_reply", result = result, generation = generation } end
 
 ---@class marimo.Msg.GotRestructureReply The host answered a change to the notebook's cells.
 ---@field type "got_restructure_reply"
@@ -258,6 +261,16 @@ function M.invoked_stale_list() return { type = "invoked_stale_list" } end
 
 ---@return marimo.Msg.InvokedInterrupt
 function M.invoked_interrupt() return { type = "invoked_interrupt" } end
+
+---@alias marimo.RuntimeOperation "runtime.start"|"runtime.restart"|"runtime.stop"
+
+---@class marimo.Msg.InvokedRuntime The user requested a change to this notebook's runtime.
+---@field type "invoked_runtime"
+---@field op marimo.RuntimeOperation
+
+---@param op marimo.RuntimeOperation
+---@return marimo.Msg.InvokedRuntime
+function M.invoked_runtime(op) return { type = "invoked_runtime", op = op } end
 
 ---@class marimo.Msg.InvokedInsert The user added cells: new ones, or pasted ones.
 ---@field type "invoked_insert"
@@ -391,23 +404,19 @@ function M.invoked_close() return { type = "invoked_close" } end
 ---@return marimo.Msg.AnsweredInput
 function M.answered_input(input, value) return { type = "answered_input", input = input, value = value } end
 
----@class marimo.Msg.ChoseOption The user answered a choice the host posed.
----@field type "chose_option"
+---@class marimo.Msg.AnsweredStartDecision The user answered or dismissed a prompt about starting the runtime.
+---@field type "answered_start_decision"
 ---@field decision string
----@field option string
+---@field option? string The selected option ID, or nil if the prompt was dismissed.
+---@field generation integer
 
 ---@param decision string
----@param option string
----@return marimo.Msg.ChoseOption
-function M.chose_option(decision, option) return { type = "chose_option", decision = decision, option = option } end
-
----@class marimo.Msg.DismissedDecision The user closed a choice without answering.
----@field type "dismissed_decision"
----@field decision string
-
----@param decision string
----@return marimo.Msg.DismissedDecision
-function M.dismissed_decision(decision) return { type = "dismissed_decision", decision = decision } end
+---@param option string?
+---@param generation integer
+---@return marimo.Msg.AnsweredStartDecision
+function M.answered_start_decision(decision, option, generation)
+  return { type = "answered_start_decision", decision = decision, option = option, generation = generation }
+end
 
 ---@alias marimo.Msg
 ---| marimo.Msg.ReceivedEvents
@@ -433,6 +442,7 @@ function M.dismissed_decision(decision) return { type = "dismissed_decision", de
 ---| marimo.Msg.InvokedRunAll
 ---| marimo.Msg.InvokedStaleList
 ---| marimo.Msg.InvokedInterrupt
+---| marimo.Msg.InvokedRuntime
 ---| marimo.Msg.InvokedInsert
 ---| marimo.Msg.InvokedDuplicateCell
 ---| marimo.Msg.InvokedRenameCell
@@ -448,8 +458,7 @@ function M.dismissed_decision(decision) return { type = "dismissed_decision", de
 ---| marimo.Msg.InvokedAttach
 ---| marimo.Msg.InvokedClose
 ---| marimo.Msg.AnsweredInput
----| marimo.Msg.ChoseOption
----| marimo.Msg.DismissedDecision
+---| marimo.Msg.AnsweredStartDecision
 ---| marimo.Msg.GotEnvironmentReply
 ---| marimo.Msg.GotPythonLookup
 ---| marimo.Msg.DiagnosedCell
