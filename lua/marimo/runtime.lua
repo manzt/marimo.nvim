@@ -22,6 +22,7 @@ local M = {}
 ---@field stream? fun() Stops the event stream.
 ---@field host_job? integer A host this Neovim started, stopped on detach.
 ---@field on_stop fun() Called once when the notebook is detached.
+---@field on_host_change? fun() Called after host events are applied, on connection loss, and once on detach with `stopped` set.
 ---@field requests integer How many requests this loop has made; numbers their keys.
 ---@field report_progress? fun(cmd: marimo.Cmd.Progress) Updates this notebook's kernel startup message.
 ---@field private queue marimo.Msg[]
@@ -58,7 +59,13 @@ function Program:dispatch(msg, locked)
     local head = table.remove(self.queue, 1)
     -- A message that fails is reported and dropped. Raised from here, it
     -- would leave `busy` set, and every later message would wait forever.
-    local ok, err = xpcall(function() self:run(app.update(self.model, head), locked) end, debug.traceback)
+    local ok, err = xpcall(function()
+      self:run(app.update(self.model, head), locked)
+      local on_host_change = self.on_host_change
+      if on_host_change and (head.type == "received_events" or head.type == "lost_connection" or head.type == "gave_up_reconnecting") then
+        if locked then vim.schedule(on_host_change) else on_host_change() end
+      end
+    end, debug.traceback)
     if not ok then
       vim.schedule(function()
         effects.notify(("failed to handle %s; the view may be out of date\n%s"):format(head.type, err), "error")
@@ -105,7 +112,7 @@ end
 function Program:stop()
   if self.stopped then return end
   self.stopped = true
-  if self.ui.env then self.ui.env:dispose() end
+  if self.on_host_change then self.on_host_change() end
   if self.stream then self.stream() end
   if self.host_job then pcall(vim.fn.jobstop, self.host_job) end
   self.on_stop()

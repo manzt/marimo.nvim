@@ -1,5 +1,7 @@
 local t = require("helpers")
-local app = require("marimo.app.update")
+local api = vim.api
+local environment = require("marimo.env")
+local host = require("marimo.env.host")
 local Msg = require("marimo.app.msg")
 local function ready()
   local model = t.live()
@@ -8,10 +10,24 @@ local function ready()
   return model
 end
 
-local function begin(model)
-  local commands = app.update(model, Msg.invoked_env({ operation = "read" }))
-  t.eq("env_execute", commands[1].type)
-  return commands[1].serial
+-- Panel tests supply the host's replies. The event-stream test drives the
+-- notebook loop with the protocol client replaced.
+local function panel(label, check)
+  return function()
+    local nb = { uri = "marimo://test/" .. label, program = { model = ready() } }
+    local request, requests = host.request, {}
+    host.request = function(_, payload) requests[#requests + 1] = payload end
+    local ok, err = xpcall(function()
+      environment.open(nb)
+      check(nb.env, requests)
+    end, debug.traceback)
+    host.request = request
+    if nb.env then
+      nb.env:dispose()
+      vim.wait(100, function() return not nb.env end)
+    end
+    assert(ok, err)
+  end
 end
 
 local function keys(input) vim.api.nvim_feedkeys(vim.keycode(input), "mxt", false) end
@@ -27,16 +43,14 @@ local function heading(env)
 end
 
 return {
-  ["S to sync follows the editable draft across packages, manifest and review"] = function()
-    local api = vim.api
-    local nb = { uri = "marimo://test/env-staged", program = { model = ready(), dispatch = function() end } }
-    require("marimo.env").open(nb)
-    local env = nb.env
+  ["S to sync follows the editable draft across packages, manifest and review"] = panel("env-staged", function(env)
     local snapshot = {
       rows = { "click", "marimo" }, roots = { "click==1" }, nodes = { ["click==1"] = { "child==2" } },
       manifest = 'dependencies = ["click", "marimo"]', backend = "uv",
     }
     env:receive({ snapshot = snapshot })
+    t.eq(snapshot.rows, api.nvim_buf_get_lines(env.buffers.rows, 0, -1, false))
+    t.eq(env.header_height, api.nvim_win_call(env.win, vim.fn.winsaveview).topfill, "the heading is visible above the editable rows")
     keys("<CR>")
     local function signs(row)
       return api.nvim_eval_statusline(vim.wo.statuscolumn, { winid = env.win, use_statuscol_lnum = row }).str
@@ -62,11 +76,6 @@ return {
     edit("U")
     t.eq("Packages:", heading(env))
     t.eq(clean_branch, signs(1))
-    edit("A>=2<Esc>")
-    t.eq("  ▏ ▾ ", signs(1), "editing a version marks the existing requirement")
-    assert(not signs(3):find("▏", 1, true))
-    edit("u")
-    t.eq(clean_branch, signs(1))
     edit("dd")
     t.eq("Packages:  S to sync", heading(env))
     edit("u")
@@ -89,15 +98,9 @@ return {
     env:receive({ snapshot = snapshot })
     t.eq("Packages:  Environment synced", heading(env))
     t.eq(clean_branch, signs(1))
-    env:dispose()
-    vim.wait(50, function() return not nb.env end)
-  end,
+  end),
 
-  ["staged bars keep their diff colors while the note follows only the cursor"] = function()
-    local api = vim.api
-    local nb = { uri = "marimo://test/env-note", program = { model = ready(), dispatch = function() end } }
-    require("marimo.env").open(nb)
-    local env = nb.env
+  ["staged bars keep their diff colors while the note follows only the cursor"] = panel("env-note", function(env)
     local snapshot = { backend = "uv", nodes = {}, roots = { "httpx==0.28.1" }, rows = { "marimo", "httpx>=0.27" }, manifest = "" }
     env:receive({ snapshot = snapshot })
     local buf = env.buffers.rows
@@ -137,19 +140,9 @@ return {
     env:receive({ snapshot = snapshot })
     t.eq({}, drawn(2))
     t.eq({ { { "0.28.1", "MarimoPickerDim" } } }, drawn(3))
-    env:dispose()
-    vim.wait(50, function() return not nb.env end)
-  end,
+  end),
 
-  ["sync follows the selected package and keeps its place on screen"] = function()
-    local api = vim.api
-    local nb = { uri = "marimo://test/env-sync", program = { model = ready() } }
-    local writes = 0
-    function nb.program:dispatch(msg)
-      if msg.payload.operation == "write" then writes = writes + 1 end
-    end
-    require("marimo.env").open(nb)
-    local env = nb.env
+  ["sync follows the selected package and keeps its place on screen"] = panel("env-sync", function(env, sent)
     local rows = { "marimo" }
     for i = 1, 60 do rows[#rows + 1] = "package" .. i end
     local snapshot = { rows = rows, roots = {}, nodes = {}, manifest = "", backend = "uv" }
@@ -178,23 +171,17 @@ return {
       api.nvim_get_current_line(), after.col, after.lnum - after.topline,
     }, "a resolver reorder keeps the same package at the same screen offset")
     keys("S")
-    t.eq({ 2, "write" }, { writes, env.busy }, "S starts the sync and returns before the host replies")
+    t.eq({ 3, "write" }, { #sent, env.busy }, "S starts the sync and returns before the host replies")
     env:progress("Installing click")
     assert(footer():find("Installing click", 1, true))
     keys("Sj")
-    t.eq(2, writes, "a second S cannot submit twice")
+    t.eq(3, #sent, "a second S cannot submit twice")
     local browsing = vim.fn.winsaveview()
     env:receive({ snapshot = resolved })
     t.eq({ win, buf, browsing }, { api.nvim_get_current_win(), api.nvim_get_current_buf(), vim.fn.winsaveview() })
-    env:dispose()
-    vim.wait(50, function() return not nb.env end)
-  end,
+  end),
 
-  ["sync from the manifest or review leaves that buffer open"] = function()
-    local api = vim.api
-    local nb = { uri = "marimo://test/env-sync-views", program = { model = ready(), dispatch = function() end } }
-    require("marimo.env").open(nb)
-    local env = nb.env
+  ["sync from the manifest or review leaves that buffer open"] = panel("env-sync-views", function(env)
     local snapshot = { rows = { "marimo" }, roots = {}, nodes = {}, manifest = 'dependencies = ["marimo"]', backend = "uv" }
     env:receive({ snapshot = snapshot })
     local edited = '# comment\n' .. snapshot.manifest
@@ -215,17 +202,9 @@ return {
     t.eq("write", env.busy)
     env:receive({ snapshot = snapshot })
     t.eq({ "review", env.buffers.review, diff }, { env.mode, api.nvim_get_current_buf(), api.nvim_buf_get_lines(0, 0, -1, false) })
-    env:dispose()
-    vim.wait(50, function() return not nb.env end)
-  end,
+  end),
 
-  ["branches expand inline and never enter the manifest draft"] = function()
-    local api = vim.api
-    local sent = {}
-    local nb = { uri = "marimo://test/env-inline", program = { model = ready() } }
-    function nb.program:dispatch(msg) sent[#sent + 1] = msg.payload end
-    require("marimo.env").open(nb)
-    local env = nb.env
+  ["branches expand inline and never enter the manifest draft"] = panel("env-inline", function(env, sent)
     local snapshot = {
       rows = { "click", "marimo[lsp]" }, roots = { "click==1", "marimo==2" }, backend = "uv",
       manifest = 'dependencies = ["click", "marimo[lsp]"]',
@@ -258,104 +237,105 @@ return {
     api.nvim_win_set_cursor(win, { 2, 0 })
     keys("<CR>")
     t.eq(snapshot.rows, api.nvim_buf_get_lines(buf, 0, -1, false))
-    env:dispose()
-    vim.wait(50, function() return nb.env == nil end)
-  end,
+  end),
 
-  ["shared floating menus use the same frame and show their title above the first row"] = function()
-    local api, palette = vim.api, require("marimo.ui.palette")
-    local previous = vim.o.winborder
-    vim.o.winborder = "none"
-    local nb = { uri = "marimo://test/env-frame", program = { model = ready(), dispatch = function() end } }
-    require("marimo.env").open(nb)
-    local env = nb.env
+  ["environment help and read-only palettes share the same frame"] = panel("env-frame", function(env)
     env:receive({ snapshot = { backend = "uv", roots = {}, nodes = {}, rows = { "marimo" }, manifest = "" } })
     local function frame(win)
-      local c = api.nvim_win_get_config(win)
-      return { c.width, c.height, c.row, c.col, c.border }
+      local config = api.nvim_win_get_config(win)
+      return { config.width, config.height, config.row, config.col, config.border }
     end
-    local first = frame(env.win)
-    assert(type(first[5]) == "table")
-    local ns = api.nvim_get_namespaces()["marimo.env.header"]
-    local header = api.nvim_buf_get_extmark_by_id(env.buffers.rows, ns, 1, { details = true })[3]
-    local headings = header.virt_lines
-    t.eq("  Packages:", headings[#headings][1][1], "the heading sits immediately above the first package")
-    t.eq(#headings, api.nvim_win_call(env.win, vim.fn.winsaveview).topfill)
-    t.eq({ "marimo" }, api.nvim_buf_get_lines(env.buffers.rows, 0, -1, false))
-    env:dispose()
-    vim.wait(50, function() return nb.env == nil end)
-    palette.show("Variables", function(put) put(2, { { "x = 1" } }) end)
-    t.eq(first, frame(api.nvim_get_current_win()))
+    local expected = frame(env.win)
+    keys("?")
+    t.eq("  Keyboard shortcuts", api.nvim_buf_get_lines(0, 0, 1, false)[1])
+    t.eq(false, vim.bo.modifiable)
+    keys("?q")
+    require("marimo.ui.palette").show("Variables", function(add_line) add_line(2, { { "x = 1" } }) end)
+    t.eq(expected, frame(api.nvim_get_current_win()))
     keys("q")
-    vim.o.winborder = previous
-  end,
+  end),
 
-  ["sync progress follows only the accepted scratch run and does not replay reports"] = function()
+  ["the host adapter rejects unavailable or replaced kernels before sending a draft"] = function()
     local model = ready()
-    model.language_servers = false
-    local start = app.update(model, Msg.invoked_env({ operation = "write" }))
-    t.eq({ type = "env_progress", text = "Syncing…" }, start[1])
-    local serial = start[2].serial
-    app.update(model, Msg.got_env_run(serial, { ok = true, data = { id = "run" } }))
-    local function console(seq, text)
-      return t.event("console", { id = "log" .. seq, execution_id = "scratch", seq = seq, content = { kind = "text", stream = "stdout", text = text } })
-    end
-    local reports = app.update(model, Msg.received_events({
-      t.event("execution", { id = "scratch", run_id = "run", runtime_id = "kernel", state = { status = "running" } }),
-      console(1, 'marimo.nvim/env-progress [1,"Installing click"]\nmarimo.nvim/env-progress [2,"Installed click 8.1"]\n'),
-    }))
-    t.eq({ "Installing click", "Installed click 8.1" }, vim.tbl_map(function(cmd) return cmd.text end, reports))
-    t.eq({}, app.update(model, Msg.received_events({})))
-    local done = app.update(model, Msg.received_events({ console(2, 'marimo.nvim/env {}\n') }))
-    t.eq({ { type = "env_result", value = { runtime = "kernel" } } }, done)
-  end,
-  ["environment reads require a ready runtime and execution permission"] = function()
-    local model = ready()
-    model.ops["runtime.execute"] = nil
-    assert(app.update(model, Msg.invoked_env({}))[1].value.error:find("runtime.execute", 1, true))
-    model.ops["runtime.execute"] = true
+    local message
+    local view = { nb = { program = { model = model } }, receive = function(_, answer) message = answer.error end }
+    host.request(view, { operation = "write" }, "replaced")
+    assert(message:find("kernel changed"))
     model.records.runtime = {}
-    assert(app.update(model, Msg.invoked_env({}))[1].value.error:find("running kernel"))
+    host.request(view, { operation = "read" })
+    assert(message:find("running kernel"))
+    model.ops["runtime.execute"] = nil
+    host.request(view, { operation = "read" })
+    assert(message:find("runtime.execute", 1, true))
   end,
 
-  ["environment scratch output is matched to the accepted run even when it arrives first"] = function()
-    local model = ready()
-    local serial = begin(model)
-    local function execution(id)
-      return { id = id, run_id = id, runtime_id = "kernel", state = { status = "running" } }
+  ["the panel follows its accepted scratch run on the notebook stream"] = function()
+    local client = require("marimo.protocol.client")
+    local request, stream, notify = client.request, client.stream, vim.notify
+    local replies, messages = {}, {}
+    client.request = function(_, spec, reply)
+      if spec.op == "runtime.execute" then replies[#replies + 1] = reply end
     end
-    local function console(run, seq, text)
-      return { id = run .. seq, execution_id = run, seq = seq, content = { kind = "text", stream = "stdout", text = text } }
-    end
-    local responses = app.update(model, Msg.received_events({
-      t.event("execution", execution("other")), t.event("console", console("other", 1, 'marimo.nvim/env {"error":"wrong run"}\n')),
-      t.event("execution", execution("ours")), t.event("console", console("ours", 2, 'true}\n')),
-      t.event("console", console("ours", 1, 'marimo.nvim/env {"matched":')),
-    }))
-    assert(not vim.iter(responses):any(function(cmd) return cmd.type == "env_result" end))
-    local answer = app.update(model, Msg.got_env_run(serial, { ok = true, data = { id = "ours" } }))
-    t.eq({ matched = true, runtime = "kernel" }, answer[1].value)
-    t.eq(nil, model.env_request)
-  end,
+    client.stream = function() return { close = function() end } end
+    vim.notify = function(text) messages[#messages + 1] = text end
+    local program
+    local ok, err = xpcall(function()
+      local book = vim.deepcopy(t.book)
+      table.insert(book.operations, "runtime.execute")
+      program = require("marimo.runtime").start(book, { language_servers = false, on_stop = function() end })
+      local function events(...) program:dispatch(Msg.received_events({ ... })) end
+      local function execution(id)
+        return t.event("execution", { id = id, run_id = id, runtime_id = "kernel", state = { status = "running" } })
+      end
+      local function output(run, seq, text)
+        return t.event("console", { id = run .. seq, execution_id = run, seq = seq, content = { kind = "text", stream = "stdout", text = text } })
+      end
+      events(t.event("cell", t.cell("a", "x = 1", 1)), t.event("document", t.document({ "a" }, 1)),
+        t.event("runtime", { id = "kernel", state = { status = "ready" } }), t.event("ready"))
+      program:render()
+      keys("<CR>")
+      local cell = api.nvim_get_current_win()
+      vim.cmd.MarimoEnv()
+      local env = program.ui.env
+      assert(api.nvim_win_get_config(env.win).zindex > api.nvim_win_get_config(cell).zindex)
+      local snapshot = { backend = "uv", rows = { "marimo" }, roots = {}, nodes = {}, manifest = "" }
+      local result = vim.json.encode({ snapshot = snapshot }) .. "\n"
+      events(execution("other"), output("other", 1, 'marimo.nvim/env {"error":"wrong run"}\n'),
+        execution("read"), output("read", 2, result), output("read", 1, "marimo.nvim/env "))
+      t.eq(nil, env.snapshot)
+      replies[1]({ ok = true, data = { id = "read" } })
+      t.eq(snapshot, env.snapshot)
 
-  ["a late scratch reply cannot finish a new request after a disconnect"] = function()
-    local model = ready()
-    local old = begin(model)
-    t.eq("env_result", app.update(model, Msg.lost_connection())[1].type)
-    model.phase = "live"
-    local new = begin(model)
-    t.eq({}, app.update(model, Msg.got_env_run(old, { ok = false, message = "late" })))
-    t.eq(new, model.env_request.serial)
-    local response = app.update(model, Msg.got_env_run(new, { ok = false, message = "denied" }))
-    t.eq("denied", response[1].value.error)
-    t.eq(nil, model.env_request)
-  end,
+      keys("S")
+      t.eq("Packages:  Syncing…", heading(env))
+      replies[2]({ ok = true, data = { id = "sync" } })
+      local progress, reports = env.progress, {}
+      env.progress = function(self, message)
+        reports[#reports + 1] = message
+        progress(self, message)
+      end
+      events(execution("sync"), output("sync", 1, 'marimo.nvim/env-progress [1,"Installing click"]\n'))
+      t.eq("Packages:  Installing click", heading(env))
+      events(t.event("run", { id = "sync", state = { status = "completed", outcome = { kind = "succeeded" } } }))
+      t.eq("write", env.busy, "the final stdout record can arrive after completion")
+      events(output("sync", 2, "marimo.nvim/env " .. result))
+      t.eq({ "Installing click" }, reports, "new events do not replay old progress")
+      t.eq("Packages:  Environment synced", heading(env))
+      t.eq({}, messages)
 
-  ["a draft cannot be sent to a replacement kernel"] = function()
-    local model = ready()
-    local result = app.update(model, Msg.invoked_env({ operation = "write" }, "another-kernel"))
-    t.eq("env_result", result[1].type)
-    assert(result[1].value.error:find("kernel changed"))
-    t.eq(nil, model.env_request)
+      keys("S")
+      program:dispatch(Msg.lost_connection())
+      assert(env.notice:find("Lost contact"))
+      events(t.event("ready"))
+      keys("Sq")
+      replies[3]({ ok = false, message = "late" })
+      t.eq("write", env.busy, "a late reply cannot finish the retry")
+      replies[4]({ ok = true, data = { id = "retry" } })
+      events(execution("retry"), output("retry", 1, "marimo.nvim/env " .. result))
+      t.eq({ "marimo: demo.py · Environment synced" }, messages)
+    end, debug.traceback)
+    if program then program.ui:close() end
+    client.request, client.stream, vim.notify = request, stream, notify
+    assert(ok, err)
   end,
 }

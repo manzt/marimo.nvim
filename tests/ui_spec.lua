@@ -782,50 +782,6 @@ return {
     assert(ok, err)
   end,
 
-  ["package sync streams into the environment opened from a cell"] = function()
-    local program = attach()
-    program.model.ops["runtime.execute"] = true
-    program:dispatch(runtime_event("ready"))
-    keys("<CR>")
-    local cell = api.nvim_get_current_win()
-    vim.cmd.MarimoEnv()
-    local panel = api.nvim_get_current_win()
-    assert(panel ~= cell)
-    local z = api.nvim_win_get_config(panel).zindex
-    assert(z > api.nvim_win_get_config(cell).zindex)
-    local env = program.ui.env
-    local snapshot = { backend = "uv", rows = { "marimo" }, roots = {}, nodes = {}, manifest = "" }
-    env:receive({ snapshot = snapshot })
-    local function label()
-      local ns = api.nvim_get_namespaces()["marimo.env.header"]
-      local mark = api.nvim_buf_get_extmark_by_id(env.buffers.rows, ns, 1, { details = true })
-      local section = mark[3].virt_lines[#mark[3].virt_lines]
-      return vim.trim(section[#section][1])
-    end
-    local cmd = require("marimo.app.cmd")
-    local fidget = "fidget.progress.handle"
-    local original, notify, messages = package.loaded[fidget], vim.notify, {}
-    local popup = function(...) table.insert(messages, { ... }) end
-    package.loaded[fidget], vim.notify = { create = popup }, popup
-    local ok, err = pcall(function()
-      program.model.env_request = nil -- the test supplies the host's read response
-      keys("S")
-      t.eq("Syncing…", label())
-      program:run({ cmd.env_progress("Installing click") })
-      t.eq("Installing click", label())
-      env:receive({ snapshot = snapshot })
-      t.eq("Environment synced", label())
-      t.eq({}, messages)
-      program.model.env_request = nil
-      keys("Sq")
-      program:run({ cmd.env_progress("Installing click"), cmd.env_result({ snapshot = snapshot }) })
-      t.eq({ { "marimo: demo.py · Environment synced", vim.log.levels.INFO } }, messages)
-    end)
-    package.loaded[fidget], vim.notify = original, notify
-    program.ui:close()
-    assert(ok, err)
-  end,
-
   ["marimo diagnostics follow the visible cell buffer and keep a preview on the notebook"] = function()
     local program = attach()
     local nb = program.ui

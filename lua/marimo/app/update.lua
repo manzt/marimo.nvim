@@ -16,9 +16,8 @@ local sync = require("marimo.app.sync")
 
 local M = {}
 
-local env = require("marimo.app.env")
 ---@type table<string, fun(model: marimo.Model, msg: table): marimo.Cmd[]>
-local handlers = { invoked_env = env.request, got_env_run = env.accept, env_expired = env.expired }
+local handlers = {}
 
 --- The model for a notebook that was just attached, and what to do first.
 ---@param book marimo.Book
@@ -713,9 +712,6 @@ end
 ---@return marimo.Cmd[]
 function M.update(model, msg)
   local cmds = handlers[msg.type](model, msg)
-  if model.env_request and (msg.type == "received_events" or msg.type == "lost_connection" or msg.type == "gave_up_reconnecting") then
-    vim.list_extend(cmds, env.poll(model))
-  end
   local progress = startup_progress(model, msg)
   if progress then table.insert(cmds, 1, progress) end
   return cmds
