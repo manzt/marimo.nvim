@@ -24,20 +24,10 @@ nvim notebook.py # or notebook.md
 ```
 
 Run `:MarimoEdit` to save the notebook and attach, starting a host if needed.
-This works for new and existing `.py`, `.md`, `.markdown`, and `.qmd` files.
-For an unnamed buffer, run `:file notebook.py` first.
 
 - `:MarimoHelp` lists the commands and keybindings for the current buffer.
-- `:MarimoRename` opens a prompt with the current cell name. Confirm to send
-  the name to the host, or clear it to return to `_`. Use `:w` to save the notebook.
-  The notebook and minimap also recognize direct mappings to `vim.lsp.buf.rename`
-  from the source file or its cells. Inside Python code, those keys rename symbols.
-- The top-right edge shows the cell name, if set, followed by its running or
-  completed time. The focused cell also shows `▶ Run` when execution is available.
-- `:MarimoMinimap` opens a sidebar beside the notebook and keeps your cursor in place.
-  Move into the sidebar to search for a cell, trace its dependencies, or rearrange cells.
-  Run the command again to close it.
 - `:MarimoOpen` opens the host's web UI in the browser.
+- `:MarimoMinimap` lists cells and their dependencies in a separate panel.
 
 ### Connect to a running host
 
