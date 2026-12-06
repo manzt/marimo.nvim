@@ -73,6 +73,7 @@ local M = {}
 ---@field python_notice? string Why the kernel's Python cannot be read from this machine, as the user was last told.
 ---@field served table<string, table<string, marimo.Served>> What each language server last said of each cell, by server and cell id.
 ---@field pending_run? marimo.PendingRun
+---@field startup_message? string The last progress message sent for an ongoing kernel startup.
 ---@field decisions table<string, string> Answers to host decisions, by decision id.
 
 ---@return marimo.Records
@@ -120,19 +121,6 @@ function M.kernel(model)
     if not latest or (runtime.created_at or "") > (latest.created_at or "") then latest = runtime end
   end
   return latest
-end
-
---- A run can be waiting for a kernel before the host publishes its runtime.
----@param model marimo.Model
----@return string? message What the kernel is doing as it starts.
-function M.starting(model)
-  if model.phase ~= "live" then return nil end
-  local kernel = M.kernel(model)
-  local state = kernel and kernel.state or {}
-  if state.status == "starting" then
-    return type(state.message) == "string" and state.message ~= "" and state.message or "Starting kernel"
-  end
-  if model.pending_run and model.pending_run.started and state.status ~= "ready" then return "Starting kernel" end
 end
 
 ---@class marimo.Environment

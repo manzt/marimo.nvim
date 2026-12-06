@@ -119,36 +119,24 @@ end
 
 function run.notify(_, cmd) M.notify(cmd.text, cmd.level) end
 
---- Choose the display once per startup so every update reaches the same message.
----@param title string
----@return fun(cmd: marimo.Cmd.Progress)
-local function progress_reporter(title)
-  local ok, fidget = pcall(require, "fidget.progress.handle")
-  if ok then
-    local handle
-    return function(cmd)
-      if handle then
-        handle:report({ message = cmd.text, done = cmd.status ~= "running" })
-      else
-        handle = fidget.create({ title = title, message = cmd.text, lsp_client = { name = "marimo" } })
-      end
-    end
-  end
-  local opts = { kind = "progress", source = "marimo", title = title }
-  return function(cmd)
-    opts.status = cmd.status
-    local id = vim.api.nvim_echo({ { cmd.text } }, false, opts)
-    if id ~= -1 then opts.id = id end
-  end
-end
-
 ---@param program marimo.Program
 ---@param cmd marimo.Cmd.Progress
 function run.progress(program, cmd)
-  if program.stopped and cmd.status == "running" then return end
   if not program.report_progress then
     if cmd.status ~= "running" then return end
-    program.report_progress = progress_reporter(program.model.book.path)
+    local title = program.model.book.path
+    local ok, fidget = pcall(require, "fidget.progress.handle")
+    if ok then
+      local handle = fidget.create({ title = title, message = cmd.text, lsp_client = { name = "marimo" } })
+      program.report_progress = function(update) handle:report({ message = update.text, done = update.status ~= "running" }) end
+      return
+    end
+    local opts = { kind = "progress", source = "marimo", title = title }
+    program.report_progress = function(update)
+      opts.status = update.status
+      local id = vim.api.nvim_echo({ { update.text } }, false, opts)
+      if id ~= -1 then opts.id = id end
+    end
   end
   program.report_progress(cmd)
   if cmd.status ~= "running" then program.report_progress = nil end

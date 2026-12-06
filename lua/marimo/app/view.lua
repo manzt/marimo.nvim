@@ -247,8 +247,7 @@ local phases = {
 ---@return string
 local function status(model, results)
   if model.phase ~= "live" then return phases[model.phase] end
-  local starting = Model.starting(model)
-  if starting then return "○ " .. starting:lower() end
+  if model.startup_message then return "○ " .. model.startup_message:lower() end
   local kernel = Model.kernel(model)
   local state = kernel and kernel.state or {}
   if state.status == "stopping" then return "○ stopping" end

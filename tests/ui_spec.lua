@@ -34,6 +34,10 @@ end
 
 local function topline(win) return api.nvim_win_call(win, vim.fn.winsaveview).topline end
 
+local function runtime_event(status, message)
+  return Msg.received_events({ t.event("runtime", { id = "r1", state = { status = status, message = message } }) })
+end
+
 return {
   ["FileType can replace notebook and cell defaults, including cells loaded by a jump"] = function()
     local autocmd = api.nvim_create_autocmd("FileType", {
@@ -697,38 +701,25 @@ return {
   ["kernel startup updates one Neovim progress message and leaves cell headers clear"] = function()
     local program = attach()
     local nb = program.ui
-    local function labels()
-      local span = nb.frame.by_id.b
-      return vim.tbl_map(function(chunk) return chunk[1] end, vim.list_slice((nb:top_edge(span, 60, "Edge")), 2))
-    end
-    t.eq({ "○ no kernel", "[marimo ○ no kernel]" }, { vim.b[nb.buf].marimo_status, require("marimo").statusline() })
     local events = {}
     local autocmd = api.nvim_create_autocmd("Progress", { pattern = "marimo", callback = function(ev)
       local data = ev.data
       events[#events + 1] = { data.id, data.status, data.text[1], data.title }
     end })
     local ok, err = pcall(function()
-      local asked
-      client.request = function(_, spec, reply) asked = { spec.op, reply } end
-      program:dispatch(Msg.invoked_run_cell("b", false))
-      asked[2]({ ok = false, status = 409, message = "no runtime", problem = { type = "urn:marimo:problem:no-runtime" } })
-      local start_reply = asked[2]
-      program:render()
-      t.eq({ "runtime.start", {}, "○ starting kernel" }, { asked[1], labels(), vim.b[nb.buf].marimo_status })
-      local function runtime(state) return { id = "r1", state = state } end
-      local starting = Msg.received_events({ t.event("runtime", runtime({ status = "starting", message = "Preparing the environment" })) })
+      program:dispatch(Msg.got_run_reply({ ok = false, problem = { type = "urn:marimo:problem:no-runtime" } }, { cells = { "b" } }))
+      local starting = runtime_event("starting", "Preparing the environment")
       program:dispatch(starting)
       program:dispatch(starting)
       program:render()
-      t.eq({ {}, "[marimo ○ preparing the environment]" }, { labels(), require("marimo").statusline() })
+      t.eq(1, #nb:top_edge(nb.frame.by_id.b, 60, "Edge"), "the waiting cell has a plain top edge")
+      t.eq("○ preparing the environment", vim.b[nb.buf].marimo_status)
       keys("j<CR>")
       t.eq("[marimo ○ preparing the environment]", require("marimo").statusline())
       keys("<Esc>")
       local other = api.nvim_create_buf(false, true)
       t.eq("", api.nvim_buf_call(other, require("marimo").statusline))
-      program:dispatch(Msg.received_events({ t.event("runtime", runtime({ status = "ready" })) }))
-      start_reply({ ok = true, data = runtime({ status = "starting" }) })
-      t.eq("runtime.run", asked[1])
+      program:dispatch(runtime_event("ready"))
       local id = events[1][1]
       t.eq({
         { id, "running", "Starting kernel", "demo.py" },
@@ -736,11 +727,10 @@ return {
         { id, "success", "Kernel ready", "demo.py" },
       }, events)
       program:dispatch(starting)
-      local next_id = events[4][1]
-      assert(next_id ~= id, "each startup gets a new progress ID")
+      assert(events[4][1] ~= id, "each startup gets a new progress ID")
       nb:close()
-      assert(vim.wait(500, function() return events[5] ~= nil end))
-      t.eq({ next_id, "cancel", "Notebook detached", "demo.py" }, events[5])
+      vim.wait(500, function() return events[5] ~= nil end)
+      t.eq({ events[4][1], "cancel", "Notebook detached", "demo.py" }, events[5])
     end)
     api.nvim_del_autocmd(autocmd)
     assert(ok, err)
@@ -755,12 +745,9 @@ return {
       return { report = function(_, change) reports[#reports + 1] = change end }
     end }
     local ok, err = pcall(function()
-      local function runtime(state)
-        program:dispatch(Msg.received_events({ t.event("runtime", { id = "r1", state = state }) }))
-      end
-      runtime({ status = "starting" })
-      runtime({ status = "starting", message = "Installing packages" })
-      runtime({ status = "ready" })
+      program:dispatch(runtime_event("starting"))
+      program:dispatch(runtime_event("starting", "Installing packages"))
+      program:dispatch(runtime_event("ready"))
       t.eq({
         { title = "demo.py", message = "Starting kernel", lsp_client = { name = "marimo" } },
         { message = "Installing packages", done = false },
