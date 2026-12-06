@@ -774,18 +774,33 @@ return {
     t.eq(fg("MarimoStale"), fg("MarimoCellBorderStaleSelected"))
   end,
 
-  ["o adds a cell below and what is typed next goes into it"] = function()
+  ["b and a create cells below and above in the overview and enter Insert mode"] = function()
     local program = attach()
     local nb = program.ui
     local host = t.host(program, client, { "a", "b", "c" })
-    keys("oz = 5<Esc>")
+    keys("bz = 5<Esc>")
     local id = host.order[2]
     t.eq({ 4, "a" }, { #host.order, host.order[1] })
     t.eq({ id, { "z = 5" } }, { nb.float and nb.float.id, api.nvim_buf_get_lines(0, 0, -1, false) })
     keys("<Esc>")
-    keys("Oq<Esc>")
-    t.eq(nb.float.id, host.order[2], "O adds above")
+    keys("aq<Esc>")
+    t.eq(nb.float.id, host.order[2], "a adds above")
     t.eq(id, host.order[3])
+  end,
+
+  ["o and O edit existing neighbors and stop at the notebook edges"] = function()
+    local program = attach()
+    local nb = program.ui
+    local host = t.host(program, client, { "a", "b", "c" })
+    keys("O")
+    t.eq(nil, nb.float, "nothing above the first cell")
+    keys("2omark<Esc>")
+    t.eq({ "c", "markz" }, { nb.float.id, api.nvim_get_current_line() })
+    keys("<Esc>o")
+    t.eq(nil, nb.float, "nothing below the last cell")
+    keys("Omark<Esc>")
+    t.eq({ "b", "marky = x + 1" }, { nb.float.id, api.nvim_get_current_line() })
+    t.eq({ "a", "b", "c" }, host.order)
   end,
 
   ["a minimap search and Visual move reorder cells before opening a new cell for typing"] = function()

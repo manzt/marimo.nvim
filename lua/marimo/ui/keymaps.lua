@@ -84,8 +84,8 @@ local function bind_cell_edits(nb, buf, map)
     if id then editor.open(nb, id, true) end
   end
   map("i", function() editor.open(nb, current(), true) end, "Edit the cell in Insert mode")
-  map("o", function() open_new(false) end, "Add a cell below and edit it")
-  map("O", function() open_new(true) end, "Add a cell above and edit it")
+  map(sidebar and "o" or "b", function() open_new(false) end, "Add a cell below and edit it")
+  map(sidebar and "O" or "a", function() open_new(true) end, "Add a cell above and edit it")
   map("]<Space>", function() edits.add(nb, current(), false, vim.v.count1, true) end, "Add blank cells below")
   map("[<Space>", function() edits.add(nb, current(), true, vim.v.count1, true) end, "Add blank cells above")
   map("dd", function() edits.delete(nb, counted(), vim.v.register) end, "Delete the cell")
@@ -237,7 +237,9 @@ function M.notebook(nb)
   map("<CR>", "<Cmd>MarimoEdit<CR>", "Edit the cell")
 
   local function below_last_output() vim.cmd("normal! Gzb") end
-  for key, delta in pairs({ j = 1, k = -1, ["]c"] = 1, ["[c"] = -1 }) do
+  for key, delta in pairs({ j = 1, k = -1, ["]c"] = 1, ["[c"] = -1, o = 1, O = -1 }) do
+    local edit = key == "o" or key == "O"
+    local desc = edit and (delta > 0 and "Edit the cell below" or "Edit the cell above") or "Select a cell"
     map(key, function()
       local row = vim.fn.line(".")
       local _, index = nb:at(row)
@@ -248,9 +250,12 @@ function M.notebook(nb)
         index = #spans + 1
       end
       local target = index + delta * vim.v.count1
+      if edit and not spans[target] then return end
       if key == "j" and target > #spans then return below_last_output() end
-      nb:select(spans[math.max(1, math.min(target, #spans))].id, api.nvim_get_current_win())
-    end, "Select a cell")
+      local id = spans[math.max(1, math.min(target, #spans))].id
+      nb:select(id, api.nvim_get_current_win())
+      if edit then editor.open(nb, id, true) end
+    end, desc)
   end
   vim.keymap.set("n", "<Down>", "j", { buffer = buf, remap = true, desc = "marimo: Next cell or output line (j)" })
   vim.keymap.set("n", "<Up>", "k", { buffer = buf, remap = true, desc = "marimo: Previous cell or output line (k)" })
