@@ -43,7 +43,7 @@ local run_keys = { Run = "<C-CR>", RunNext = "<S-CR>" }
 local function bind_minimap_toggle(nb, buf)
   api.nvim_buf_create_user_command(buf, "MarimoMinimap", function()
     require("marimo.ui.minimap").toggle(nb)
-  end, { desc = "Toggle the notebook minimap" })
+  end, { desc = "Toggle the notebook dependency minimap" })
   vim.keymap.set("n", "<leader>mm", "<Cmd>MarimoMinimap<CR>", { buffer = buf, desc = "marimo: Toggle the minimap" })
 end
 
@@ -51,16 +51,23 @@ end
 ---@param nb marimo.ui.Notebook
 ---@param buf integer Minimap buffer ID.
 ---@param focus_notebook fun() Move to the previewed cell in the notebook window.
-function M.minimap(nb, buf, focus_notebook)
+---@param toggle_dependencies fun() Switch between the overview and the current cell's dependencies.
+function M.minimap(nb, buf, focus_notebook, toggle_dependencies)
   bind_minimap_toggle(nb, buf)
   api.nvim_buf_create_user_command(buf, "MarimoHelp", function()
     help(buf, table.concat({
       "Each row is a cell in notebook order. Use j/k to preview a cell or / to search.",
       "● marks a cell that defines a name or has a connection. Other cells use ·.",
+      "",
+      "In the dependency view, the current cell has a highlighted background.",
+      "Inputs shift left and consumers shift right. Branches join direct neighbors.",
       "The short strokes in ╶● and ●╴ show an input or consumer on that side.",
+      "The overview centers every node. Moving in the sidebar keeps the chosen view.",
+      "Returning to the notebook or a cell editor shows that cell's dependencies.",
     }, "\n"))
   end, { desc = "Show minimap keys and graph symbols" })
   vim.keymap.set("n", "f", focus_notebook, { buffer = buf, desc = "marimo: Return to the previewed cell" })
+  vim.keymap.set("n", "<CR>", toggle_dependencies, { buffer = buf, desc = "marimo: Toggle the overview and dependency view" })
   for _, key in ipairs({ "q", "<Esc>" }) do
     vim.keymap.set("n", key, "<Cmd>MarimoMinimap<CR>", { buffer = buf, desc = "marimo: Close the minimap" })
   end

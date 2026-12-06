@@ -1,4 +1,5 @@
--- Display one searchable row per cell in a right-hand split. Keep the sidebar
+-- Display one searchable row per cell in a right-hand split. The notebook
+-- view supplies dependencies. The sidebar owns the graph mode and keeps its
 -- cursor in sync with the window where the user is navigating.
 local api = vim.api
 local graph = require("marimo.ui.minimap.graph")
@@ -6,14 +7,17 @@ local uri = require("marimo.lib.uri")
 local M = {}
 
 local marks = api.nvim_create_namespace("marimo-minimap")
-local muted, err = "MarimoMinimapMuted", "MarimoMinimapError"
+local accent, muted, err = "MarimoMinimapAccent", "MarimoMinimapMuted", "MarimoMinimapError"
 
 ---@class marimo.ui.Minimap
 ---@field buf integer Scratch buffer containing the searchable cell labels.
 ---@field win integer Sidebar window ID.
 ---@field source_win integer Notebook or cell window where the sidebar previews a selection.
+---@field show_dependencies boolean Show the current cell's dependency graph. False selects the overview.
 ---@field order? string[] IDs currently displayed, in sidebar line order.
 ---@field dependencies? marimo.MinimapDependencies Dependencies used in the last drawing.
+---@field selected_row? integer One-based row highlighted in the last drawing.
+---@field compact? boolean Whether the last drawing used the narrow layout.
 ---@field labels? string[] Text currently in the buffer.
 ---@field errors? boolean[] Error state used to color each row.
 
@@ -91,6 +95,7 @@ function M.draw(nb)
     cursor_row = vim.fn.index(order, uri.cell_id(nb.uri, api.nvim_buf_get_name(buf))) + 1
     if cursor_row == 0 then cursor_row = nil end
   end
+  local selected_row = sidebar.show_dependencies and cursor_row or nil
   local cursor = api.nvim_win_get_cursor(sidebar.win)
   local labels, errors = {}, {}
   if frame then
@@ -119,27 +124,48 @@ function M.draw(nb)
     local col = cursor_row == cursor[1] and cursor[2] or 0
     api.nvim_win_set_cursor(sidebar.win, { cursor_row, col })
   end
-  if not labels_changed and sidebar.order == order
+  local compact = api.nvim_win_get_width(sidebar.win) < 32
+  -- Output can stream while the graph stays the same.
+  if not labels_changed and sidebar.order == order and sidebar.selected_row == selected_row and sidebar.compact == compact
     and vim.deep_equal(sidebar.dependencies, dependencies) and vim.deep_equal(sidebar.errors, errors) then
     return
   end
-  sidebar.order, sidebar.dependencies, sidebar.errors = order, dependencies, errors
+  sidebar.compact = compact
+  sidebar.order, sidebar.dependencies, sidebar.selected_row, sidebar.errors = order, dependencies, selected_row, errors
   api.nvim_buf_clear_namespace(sidebar.buf, marks, 0, -1)
-  for i, graph_row in ipairs(graph.layout(order, dependencies or {})) do
+  local graph_rows, names = graph.layout(order, dependencies or {}, selected_row, compact)
+  local path_hl = not selected_row and muted or errors[selected_row] and err or accent
+  for i, graph_row in ipairs(graph_rows) do
+    local selected = i == selected_row
+    local cell_hl = errors[i] and err or (selected or graph_row.direct_neighbor) and accent or muted
     local report = dependencies and dependencies[order[i]]
-    local cell_hl = errors[i] and err or graph_row.is_graph_node and "Normal" or muted
-    local label_hl = errors[i] and err or report and #report.defs > 0 and "Normal" or muted
+    local label_hl = errors[i] and err or not selected and muted or nil
+    if not selected_row and not errors[i] then
+      if graph_row.is_graph_node then cell_hl = "Normal" end
+      if report and #report.defs > 0 then label_hl = "Normal" end
+    end
     api.nvim_buf_set_extmark(sidebar.buf, marks, i - 1, 0, {
       virt_text = {
-        { graph_row.before, muted },
+        { graph_row.before, path_hl },
         { graph_row.node, cell_hl },
-        { graph_row.after .. " ", muted },
+        { graph_row.after .. " ", path_hl },
       },
       virt_text_pos = "inline",
       right_gravity = false,
       end_col = #labels[i],
       hl_group = label_hl,
+      line_hl_group = selected and "MarimoMinimapSelected" or nil,
+      priority = 0, -- individual definitions can carry the accent over this label
     })
+    if graph_row.direct_neighbor and not errors[i] then
+      local col = 0
+      for _, name in ipairs(report and report.defs or {}) do
+        if names[name] then
+          api.nvim_buf_set_extmark(sidebar.buf, marks, i - 1, col, { end_col = col + #name, hl_group = accent, priority = 1 })
+        end
+        col = col + #name + 2 -- labels join definitions with ", "
+      end
+    end
   end
 end
 
@@ -162,10 +188,10 @@ function M.toggle(nb)
   api.nvim_buf_set_name(buf, nb.uri .. "/minimap")
   local width = math.max(1, math.min(40, math.floor(api.nvim_win_get_width(source_win) / 3)))
   local win = api.nvim_open_win(buf, false, { split = "right", win = source_win, width = width, style = "minimal" })
-  sidebar = { buf = buf, win = win, source_win = source_win }
+  sidebar = { buf = buf, win = win, source_win = source_win, show_dependencies = true }
   nb.minimap = sidebar
   local wo = vim.wo[win][0]
-  wo.wrap, wo.cursorline, wo.foldenable, wo.winfixwidth = false, true, false, true
+  wo.wrap, wo.cursorline, wo.foldenable, wo.winfixwidth = false, false, false, true
   wo.signcolumn, wo.statuscolumn = "no", ""
   wo.listchars = vim.fn.strdisplaywidth("…") == 1 and "tab:  ,extends:…,precedes:…" or "tab:  ,extends:>,precedes:<"
   wo.list = true
@@ -182,6 +208,10 @@ function M.toggle(nb)
   require("marimo.ui.keymaps").minimap(nb, buf, function()
     preview() -- a motion and f can arrive in the same input batch
     if api.nvim_win_is_valid(source_win) then api.nvim_set_current_win(source_win) end
+  end, function()
+    preview()
+    sidebar.show_dependencies = not sidebar.show_dependencies
+    M.draw(nb)
   end)
   local group = api.nvim_create_augroup("marimo-minimap-" .. buf, { clear = true })
   api.nvim_create_autocmd("CursorMoved", { group = group, buffer = buf, callback = preview })
@@ -191,6 +221,7 @@ function M.toggle(nb)
   api.nvim_create_autocmd({ "BufEnter", "WinEnter" }, { group = group, callback = function()
     local entered_win = api.nvim_get_current_win()
     if shows_notebook(nb, entered_win) then
+      sidebar.show_dependencies = true
       M.draw(nb)
     elseif entered_win == source_win then
       check_source_window(nb, sidebar)

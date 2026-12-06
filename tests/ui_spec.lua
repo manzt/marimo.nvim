@@ -113,6 +113,35 @@ return {
     t.eq(false, program.stopped)
   end,
 
+  ["the minimap opens beside the cursor and keeps its graph mode through motions"] = function()
+    local nb = attach().ui
+    local parent = api.nvim_get_current_win()
+    local cursor = { nb.frame.by_id.a.first, 2 }
+    api.nvim_win_set_cursor(parent, cursor)
+    vim.cmd.MarimoMinimap()
+    local sidebar = nb.minimap
+    local function selected_row()
+      local ns = api.nvim_get_namespaces()["marimo-minimap"]
+      for _, mark in ipairs(api.nvim_buf_get_extmarks(sidebar.buf, ns, 0, -1, { details = true, type = "virt_text" })) do
+        if mark[4].line_hl_group == "MarimoMinimapSelected" then return mark[2] + 1 end
+      end
+    end
+    t.eq({ parent, cursor, 1 }, { api.nvim_get_current_win(), api.nvim_win_get_cursor(parent), selected_row() })
+    keys("j<C-w>l")
+    t.eq({ sidebar.win, 2 }, { api.nvim_get_current_win(), selected_row() })
+    keys("<CR>j")
+    vim.cmd.doautocmd("CursorMoved")
+    t.eq("c", nb.selected)
+    t.eq(nil, selected_row(), "moving in the overview keeps the graph centered")
+    keys("<CR>k")
+    vim.cmd.doautocmd("CursorMoved")
+    t.eq({ "b", 2 }, { nb.selected, selected_row() })
+    keys("<CR><C-w>h")
+    t.eq({ parent, 2 }, { api.nvim_get_current_win(), selected_row() })
+    keys("j")
+    t.eq(3, selected_row())
+  end,
+
   ["switching to the alternate buffer and back keeps the notebook attached"] = function()
     local program = attach()
     local nb = program.ui
@@ -177,6 +206,40 @@ return {
       dots[#dots + 1] = mark[4].virt_text[2][1]
     end
     t.eq({ "·", "·", "●" }, dots)
+  end,
+
+  ["minimap paths keep the selection color as they pass muted and failed cells"] = function()
+    local program = attach()
+    keys("2j<leader>mm<C-w>l")
+    local ns = api.nvim_get_namespaces()["marimo-minimap"]
+    local accent, muted, err = "MarimoMinimapAccent", "MarimoMinimapMuted", "MarimoMinimapError"
+    -- a → c → b, so the path from c to a passes the failed cell b.
+    program:dispatch(Msg.received_events({ t.event("analysis", { document_etag = "d1", cells = {
+      a = { defs = { "unused", "z" }, refs = {}, diagnostics = {} },
+      b = { defs = {}, refs = { "y" }, parents = { "c" }, diagnostics = { { severity = "error", message = "Failed" } } },
+      c = { defs = { "y" }, refs = { "z" }, parents = { "a" }, diagnostics = {} },
+    } }) }))
+    program:render()
+    local function colors(row)
+      local mark = api.nvim_buf_get_extmarks(0, ns, { row - 1, 0 }, { row - 1, -1 }, { details = true, type = "virt_text" })[1][4]
+      return { path = mark.virt_text[1][2], node = mark.virt_text[2][2], label = mark.hl_group, tint = mark.line_hl_group }
+    end
+    t.eq({ path = accent, node = accent, label = muted }, colors(1))
+    t.eq({ path = accent, node = err, label = err }, colors(2))
+    t.eq({ path = accent, node = accent, tint = "MarimoMinimapSelected" }, colors(3))
+    vim.cmd.redraw()
+    local function attr(row, col)
+      local pos = vim.fn.screenpos(api.nvim_get_current_win(), row, col)
+      return vim.fn.screenattr(pos.row, pos.curscol)
+    end
+    assert(attr(1, 9) ~= attr(1, 1), "the used definition stands out from the unused name")
+    keys("k")
+    vim.cmd.doautocmd("CursorMoved")
+    t.eq({ path = err, node = err, label = err, tint = "MarimoMinimapSelected" }, colors(2))
+    t.eq(muted, colors(1).node, "an indirect input and its whisker share the muted color")
+    keys("<CR>")
+    t.eq("Normal", colors(1).node, "the overview gives connected dots the foreground color")
+    t.eq(nil, colors(2).tint, "the overview clears the selected row")
   end,
 
   ["MarimoHelp lists the installed commands and mappings for each notebook buffer"] = function()
