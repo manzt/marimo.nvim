@@ -15,9 +15,9 @@ local M = {}
 ---@param intro? string Usage notes shown above the installed mappings.
 local function help(buf, intro)
   local palette = require("marimo.ui.palette")
-  palette.show("marimo help", function(put)
+  palette.show("marimo help", function(add_line)
     for _, line in ipairs(vim.split(intro or ":w saves the notebook. :w! keeps your draft in a conflict.", "\n")) do
-      put(2, { { line } })
+      add_line(2, { { line } })
     end
     for _, mode in ipairs({ { "n", "Normal" }, { "i", "Insert" }, { "x", "Visual" } }) do
       local rows = {}
@@ -27,8 +27,8 @@ local function help(buf, intro)
       end
       if #rows > 0 then
         table.sort(rows, function(a, b) return a.key < b.key end)
-        put(0, {})
-        palette.shortcuts(put, rows, mode[2])
+        add_line(0, {})
+        palette.shortcuts(add_line, rows, mode[2])
       end
     end
     local commands = {}
@@ -37,8 +37,8 @@ local function help(buf, intro)
         commands[#commands + 1] = { key = ":" .. name, desc = cmd.desc or cmd.definition }
       end
     end
-    put(0, {})
-    palette.shortcuts(put, commands, "Commands")
+    add_line(0, {})
+    palette.shortcuts(add_line, commands, "Commands")
   end)
 end
 

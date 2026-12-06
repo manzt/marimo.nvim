@@ -9,8 +9,6 @@ local effects = require("marimo.effects")
 local palette = require("marimo.ui.palette")
 local M = {}
 
-local ns = api.nvim_create_namespace("marimo-picker")
-
 --- The window's share of the editor, and the widest it gets.
 M.size = palette.size
 
@@ -51,7 +49,6 @@ local help = {
 ---@class marimo.ui.Picker
 ---@field buf integer
 ---@field win integer
----@field backdrop? integer The window that dims the editor behind.
 ---@field books marimo.Book[]
 ---@field hosts marimo.Host[]
 ---@field errors string[]
@@ -148,31 +145,20 @@ local function render(menu)
   if was then menu.left = was.key end
   local back = was and was.key or menu.left
   local width = api.nvim_win_is_valid(menu.win) and api.nvim_win_get_width(menu.win) or 80
-  local lines, marks = {}, {}
-  --- Add a line made of pieces, each with its highlight.
-  ---@param indent integer
-  ---@param pieces { [1]: string, [2]: string? }[]
-  local function put(indent, pieces)
-    local text = (" "):rep(indent)
-    for _, piece in ipairs(pieces) do
-      if piece[2] and piece[1] ~= "" then marks[#marks + 1] = { #lines, #text, #text + #piece[1], piece[2] } end
-      text = text .. piece[1]
-    end
-    lines[#lines + 1] = text
-  end
-  local function gap() lines[#lines + 1] = "" end
+  local add_line, finish = palette.writer(menu.buf)
+  local function gap() add_line(0, {}) end
   menu.rows = {}
   -- The title, in the middle, with the one key worth knowing before the rest.
   local indent, heading = palette.heading(width, "marimo", menu.help and "the notebooks")
   gap()
-  put(indent, heading)
+  add_line(indent, heading)
   gap()
 
   if menu.help then
-    palette.shortcuts(put, help)
+    palette.shortcuts(add_line, help)
     gap()
-    put(GRID.heading, { { "Markers", "MarimoPickerBold" } })
-    put(GRID.heading, { { "●", "MarimoPickerReady" }, { " kernel ready" .. (" "):rep(GRID.gutter), "MarimoPickerDim" }, { "○", "MarimoPickerDim" }, { " no kernel, or one starting or stopping", "MarimoPickerDim" } })
+    add_line(GRID.heading, { { "Markers", "MarimoPickerBold" } })
+    add_line(GRID.heading, { { "●", "MarimoPickerReady" }, { " kernel ready" .. (" "):rep(GRID.gutter), "MarimoPickerDim" }, { "○", "MarimoPickerDim" }, { " no kernel, or one starting or stopping", "MarimoPickerDim" } })
   else
     local named = labels(menu)
     -- A filter on a host that has gone is no filter.
@@ -200,7 +186,7 @@ local function render(menu)
     local function asked(key, at)
       if not ask or ask.key ~= key then return end
       for index, text in ipairs(ask.lines) do
-        put(at, { { text, index == 1 and "MarimoPickerAsk" or "MarimoPickerDim" } })
+        add_line(at, { { text, index == 1 and "MarimoPickerAsk" or "MarimoPickerDim" } })
       end
     end
 
@@ -208,15 +194,15 @@ local function render(menu)
     -- so that the key is seen. With one it is the only row a host has, so it
     -- is where a host is stopped from.
     if only then
-      put(GRID.heading, {
+      local row = add_line(GRID.heading, {
         { "Host Filter: ", "MarimoPickerBold" },
         { named[only.key], "MarimoPickerKey" },
         { (" press %s to clear, %s to stop the host"):format(shortcuts.escape.key, shortcuts.stop.key), "MarimoPickerDim" },
       })
-      menu.rows[#lines] = { kind = "host", key = "host/" .. only.key, host = only, col = GRID.heading }
+      menu.rows[row] = { kind = "host", key = "host/" .. only.key, host = only, col = GRID.heading }
       asked("host/" .. only.key, GRID.heading)
     else
-      put(GRID.heading, { { "Host Filter:", "MarimoPickerBold" }, { (" press %s to apply filter"):format(shortcuts.filter.key), "MarimoPickerDim" } })
+      add_line(GRID.heading, { { "Host Filter:", "MarimoPickerBold" }, { (" press %s to apply filter"):format(shortcuts.filter.key), "MarimoPickerDim" } })
     end
     gap()
 
@@ -233,8 +219,7 @@ local function render(menu)
         { " " .. book.path, open and "MarimoPickerBold" or nil },
       }
       if after ~= "" then pieces[#pieces + 1] = { out(name_at + vim.fn.strdisplaywidth(book.path), second) .. after, "MarimoPickerDim" } end
-      put(GRID.notebook, pieces)
-      menu.rows[#lines] = item
+      menu.rows[add_line(GRID.notebook, pieces)] = item
       -- An open notebook: what is known of it, its names under the notebook's
       -- name and its values in the second column.
       if open then
@@ -250,42 +235,36 @@ local function render(menu)
         }
         if when(book.modified_at) then known[#known + 1] = { "changed", when(book.modified_at) } end
         for _, fact in ipairs(known) do
-          put(name_at, { { fact[1] .. out(name_at + #fact[1], second), "MarimoPickerDim" }, { fact[2], fact[3] or "MarimoPickerBold" } })
+          add_line(name_at, { { fact[1] .. out(name_at + #fact[1], second), "MarimoPickerDim" }, { fact[2], fact[3] or "MarimoPickerBold" } })
         end
         local actions = live(book) and { "edit", "stop", "restart" } or { "edit", "start" }
         local hints = {}
         for index, action in ipairs(actions) do
           vim.list_extend(hints, { { shortcuts[action].key, "MarimoPickerKey" }, { " " .. action .. (index < #actions and (" "):rep(GRID.gutter) or ""), "MarimoPickerDim" } })
         end
-        put(name_at, hints)
+        add_line(name_at, hints)
       end
       asked(item.key, name_at)
     end
 
-    put(GRID.heading, { { "Running", "MarimoPickerHeading" }, { (" (%d)"):format(#running), "MarimoPickerDim" } })
+    add_line(GRID.heading, { { "Running", "MarimoPickerHeading" }, { (" (%d)"):format(#running), "MarimoPickerDim" } })
     vim.iter(running):each(row)
     gap()
-    put(GRID.heading, { { "Available", "MarimoPickerHeading" }, { (" (%d)"):format(#available), "MarimoPickerDim" } })
+    add_line(GRID.heading, { { "Available", "MarimoPickerHeading" }, { (" (%d)"):format(#available), "MarimoPickerDim" } })
     vim.iter(available):each(row)
     if menu.loading then
       gap()
-      put(GRID.heading, { { "Looking for hosts…", "MarimoPickerDim" } })
+      add_line(GRID.heading, { { "Looking for hosts…", "MarimoPickerDim" } })
     elseif #menu.hosts == 0 then
       gap()
-      put(GRID.heading, { { "No hosts are running. :MarimoEdit starts one for the current file.", "MarimoPickerDim" } })
+      add_line(GRID.heading, { { "No hosts are running. :MarimoEdit starts one for the current file.", "MarimoPickerDim" } })
     end
     for _, err in ipairs(menu.loading and {} or menu.errors) do
-      put(GRID.heading, { { err, "MarimoPickerDim" } })
+      add_line(GRID.heading, { { err, "MarimoPickerDim" } })
     end
   end
 
-  vim.bo[menu.buf].modifiable = true
-  api.nvim_buf_set_lines(menu.buf, 0, -1, false, lines)
-  vim.bo[menu.buf].modifiable = false
-  api.nvim_buf_clear_namespace(menu.buf, ns, 0, -1)
-  for priority, mark in ipairs(marks) do
-    api.nvim_buf_set_extmark(menu.buf, ns, mark[1], mark[2], { end_col = mark[3], hl_group = mark[4], priority = 100 + priority })
-  end
+  finish()
   if not api.nvim_win_is_valid(menu.win) then return end
   -- The cursor stays with the row it was on, wherever that row now is.
   local at = row_lines(menu)

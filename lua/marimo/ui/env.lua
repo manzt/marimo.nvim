@@ -37,24 +37,6 @@ local help = {
   { key = "q / <Esc>", desc = "Return or close" },
 }
 
-local function draw_help(buf)
-  local text, marks_ = {}, {}
-  palette.shortcuts(function(indent, pieces)
-    local line = (" "):rep(indent)
-    for _, piece in ipairs(pieces) do
-      marks_[#marks_ + 1] = { #text, #line, #line + #piece[1], piece[2] }
-      line = line .. piece[1]
-    end
-    text[#text + 1] = line
-  end, help)
-  replace(buf, text)
-  vim.bo[buf].modifiable = false
-  api.nvim_buf_clear_namespace(buf, marks, 0, -1)
-  for _, mark in ipairs(marks_) do
-    api.nvim_buf_set_extmark(buf, marks, mark[1], mark[2], { end_col = mark[3], hl_group = mark[4] })
-  end
-end
-
 local header = api.nvim_create_namespace("marimo.env.header")
 local sections = { rows = "Packages:", review = "Changes:", manifest = "Manifest:" }
 
@@ -398,6 +380,10 @@ function Env:mount()
     if writable then
       bind(buf, "S", function() self:sync(mode, false) end, "Sync environment")
       api.nvim_create_autocmd("BufWriteCmd", { buffer = buf, callback = function() self:sync(mode, true) end })
+    else
+      local add_line, finish = palette.writer(buf)
+      palette.shortcuts(add_line, help)
+      finish()
     end
     bind(buf, "R", function() self:reload() end, "Reload the host manifest")
     local function back()
@@ -425,7 +411,6 @@ function Env:mount()
       if self.busy then return end
       if self.mode == "help" then self:view(self.before_help); return end
       self.before_help = self.mode
-      draw_help(buffers.help)
       self:view("help")
     end
     bind(buf, "?", toggle_help, "Toggle help")
