@@ -229,7 +229,11 @@ return {
     local function report(etag, line)
       local range = { start = { line = line, character = 0 }, ["end"] = { line = line, character = 1 } }
       local item = { kind = "test", message = "Unresolved name", severity = "error", source = "marimo", range = range }
-      update(model, Msg.received_events({ t.event("analysis", { notebook_id = "n1", document_etag = etag, cells = { b = { diagnostics = { item } } } }) }))
+      local analysis = {
+        notebook_id = "n1", document_etag = etag,
+        cells = { b = { defs = {}, refs = {}, diagnostics = { item } } },
+      }
+      update(model, Msg.received_events({ t.event("analysis", analysis) }))
     end
     local function position()
       local d = view(model).cells.b.diagnostics[1]

@@ -1,15 +1,21 @@
 -- Display one searchable row per cell in a right-hand split. Keep the sidebar
 -- cursor in sync with the window where the user is navigating.
 local api = vim.api
+local graph = require("marimo.ui.minimap.graph")
 local uri = require("marimo.lib.uri")
 local M = {}
 
+local marks = api.nvim_create_namespace("marimo-minimap")
+local muted, err = "MarimoMinimapMuted", "MarimoMinimapError"
 
 ---@class marimo.ui.Minimap
 ---@field buf integer Scratch buffer containing the searchable cell labels.
 ---@field win integer Sidebar window ID.
 ---@field source_win integer Notebook or cell window where the sidebar previews a selection.
+---@field order? string[] IDs currently displayed, in sidebar line order.
+---@field dependencies? marimo.MinimapDependencies Dependencies used in the last drawing.
 ---@field labels? string[] Text currently in the buffer.
+---@field errors? boolean[] Error state used to color each row.
 
 -- A Markdown smart cell is a single mo.md call with one Python string.
 -- Match the closing delimiter so a second call or expression stays Python.
@@ -24,10 +30,12 @@ local literal = (r * f ^ -1 + f * r ^ -1) ^ -1 * (quoted('"""') + quoted("'''") 
 local markdown = space * P("mo.md") * space * P("(") * space
   * (literal + C(P(""))) * space * P(",") ^ -1 * space * P(")") * space * -P(1)
 
---- Use the first nonblank line of Markdown or source.
+--- Use defined names as the label, or the first nonblank line of Markdown or source.
 ---@param cell marimo.CellView
+---@param analysis? marimo.protocol.CellAnalysis
 ---@return string
-local function cell_label(cell)
+local function cell_label(cell, analysis)
+  if analysis and #analysis.defs > 0 then return table.concat(analysis.defs, ", ") end
   local source = table.concat(cell.lines, "\n")
   local body = markdown:match(source)
   local first = vim.trim((body or source):match("%S[^\r\n]*") or "(empty)")
@@ -63,13 +71,15 @@ local function check_source_window(nb, sidebar)
 end
 
 --- Refresh an open sidebar from the notebook frame and the current cursor.
---- Labels are buffer text so native motions and searches work in the sidebar.
+--- Labels are buffer text for / and n. Graph lines are virtual text so a
+--- change of selection preserves search matches.
 ---@param nb marimo.ui.Notebook
 function M.draw(nb)
   local sidebar, frame = nb.minimap, nb.frame
   if not sidebar or not api.nvim_win_is_valid(sidebar.win) or api.nvim_win_get_buf(sidebar.win) ~= sidebar.buf then return end
   if not shows_notebook(nb, sidebar.source_win) then return check_source_window(nb, sidebar) end
   local order = frame and frame.order or {}
+  local dependencies = frame and frame.minimap_dependencies
   local current_win = api.nvim_get_current_win()
   local source_win = shows_notebook(nb, current_win) and current_win or sidebar.source_win
   local buf = api.nvim_win_get_buf(source_win)
@@ -82,14 +92,22 @@ function M.draw(nb)
     if cursor_row == 0 then cursor_row = nil end
   end
   local cursor = api.nvim_win_get_cursor(sidebar.win)
-  local labels = {}
+  local labels, errors = {}, {}
   if frame then
     for i, id in ipairs(order) do
       local cell = frame.cells[id]
-      labels[i] = cell_label(cell)
+      labels[i] = cell_label(cell, dependencies and dependencies[id])
+      errors[i] = cell.accent == "error" or vim.iter(cell.diagnostics):any(function(d) return d.severity == "error" end)
     end
   end
-  if #order == 0 then labels[1] = frame and "No cells" or "Connecting…" end
+  local title = " Minimap"
+  if #order == 0 then
+    labels[1] = frame and "No cells" or "Connecting…"
+  elseif not dependencies then
+    title = title .. " · No analysis"
+  end
+  local wo = vim.wo[sidebar.win][0]
+  if wo.winbar ~= title then wo.winbar = title end
   local labels_changed = not vim.deep_equal(labels, sidebar.labels)
   if labels_changed then
     vim.bo[sidebar.buf].modifiable = true
@@ -100,6 +118,28 @@ function M.draw(nb)
   if cursor_row and (labels_changed or cursor_row ~= cursor[1]) then
     local col = cursor_row == cursor[1] and cursor[2] or 0
     api.nvim_win_set_cursor(sidebar.win, { cursor_row, col })
+  end
+  if not labels_changed and sidebar.order == order
+    and vim.deep_equal(sidebar.dependencies, dependencies) and vim.deep_equal(sidebar.errors, errors) then
+    return
+  end
+  sidebar.order, sidebar.dependencies, sidebar.errors = order, dependencies, errors
+  api.nvim_buf_clear_namespace(sidebar.buf, marks, 0, -1)
+  for i, graph_row in ipairs(graph.layout(order, dependencies or {})) do
+    local report = dependencies and dependencies[order[i]]
+    local cell_hl = errors[i] and err or graph_row.is_graph_node and "Normal" or muted
+    local label_hl = errors[i] and err or report and #report.defs > 0 and "Normal" or muted
+    api.nvim_buf_set_extmark(sidebar.buf, marks, i - 1, 0, {
+      virt_text = {
+        { graph_row.before, muted },
+        { graph_row.node, cell_hl },
+        { graph_row.after .. " ", muted },
+      },
+      virt_text_pos = "inline",
+      right_gravity = false,
+      end_col = #labels[i],
+      hl_group = label_hl,
+    })
   end
 end
 
@@ -126,10 +166,10 @@ function M.toggle(nb)
   nb.minimap = sidebar
   local wo = vim.wo[win][0]
   wo.wrap, wo.cursorline, wo.foldenable, wo.winfixwidth = false, true, false, true
-  wo.winbar = " Minimap"
   wo.signcolumn, wo.statuscolumn = "no", ""
   wo.listchars = vim.fn.strdisplaywidth("…") == 1 and "tab:  ,extends:…,precedes:…" or "tab:  ,extends:>,precedes:<"
   wo.list = true
+  wo.winhighlight = wo.winhighlight .. (wo.winhighlight ~= "" and "," or "") .. "NonText:MarimoMinimapMuted"
   local function preview()
     if api.nvim_get_current_win() ~= win or not shows_notebook(nb, source_win) then return end
     local span = nb.frame and nb.frame.spans[api.nvim_win_get_cursor(win)[1]]

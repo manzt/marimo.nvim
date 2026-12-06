@@ -38,17 +38,14 @@ local function mix(a, b)
   return bit.bor(bit.lshift(channel(16), 16), bit.lshift(channel(8), 8), channel(0))
 end
 
---- Define the frame's highlight groups. Each sets a foreground only, so a
---- frame is drawn on the window's own background. The selected frame takes
---- the float border's colour without its background, which themes often set
---- to the float background rather than the editor's.
----
---- State colours are strongest on the selected cell.
+--- Derive frame borders from the theme's foreground colors.
 local function define_highlights()
   local border = api.nvim_get_hl(0, { name = "FloatBorder", link = false })
   api.nvim_set_hl(0, "MarimoCellBorder", { default = true, link = "NonText" })
   api.nvim_set_hl(0, "MarimoCellBorderSelected", border.fg and { default = true, fg = border.fg } or { default = true, link = "Function" })
   api.nvim_set_hl(0, "MarimoRun", { default = true, link = "Special" })
+  api.nvim_set_hl(0, "MarimoMinimapMuted", { default = true, link = "Comment" })
+  api.nvim_set_hl(0, "MarimoMinimapError", { default = true, link = "DiagnosticError" })
   api.nvim_set_hl(0, "MarimoStale", { default = true, link = "DiagnosticWarn" })
   local plain = api.nvim_get_hl(0, { name = "MarimoCellBorder", link = false })
   for group, source in pairs({ MarimoCellBorderStale = "MarimoStale", MarimoCellBorderError = "DiagnosticError" }) do
