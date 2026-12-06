@@ -9,9 +9,11 @@ local edits = require("marimo.ui.cell_edits")
 
 local M = {}
 
--- Use the installed buffer-local maps so help also follows FileType overrides.
-local function help(buf)
-  local lines = { ":w saves the notebook. :w! keeps your draft in a conflict.", "" }
+-- Read the installed buffer-local mappings so help follows FileType overrides.
+---@param buf integer
+---@param intro? string Usage notes shown above the installed mappings.
+local function help(buf, intro)
+  local lines = { intro or ":w saves the notebook. :w! keeps your draft in a conflict.", "" }
   for _, mode in ipairs({ { "n", "Normal" }, { "i", "Insert" }, { "x", "Visual" } }) do
     local rows = {}
     for _, mapping in ipairs(api.nvim_buf_get_keymap(buf, mode[1])) do
@@ -38,6 +40,28 @@ end
 local leader_keys = { Run = "r", Variables = "v", Diagnostics = "e" }
 local run_keys = { Run = "<C-CR>", RunNext = "<S-CR>" }
 
+local function bind_minimap_toggle(nb, buf)
+  api.nvim_buf_create_user_command(buf, "MarimoMinimap", function()
+    require("marimo.ui.minimap").toggle(nb)
+  end, { desc = "Toggle the notebook minimap" })
+  vim.keymap.set("n", "<leader>mm", "<Cmd>MarimoMinimap<CR>", { buffer = buf, desc = "marimo: Toggle the minimap" })
+end
+
+--- Install commands and mappings in the sidebar's scratch buffer.
+---@param nb marimo.ui.Notebook
+---@param buf integer Minimap buffer ID.
+---@param focus_notebook fun() Move to the previewed cell in the notebook window.
+function M.minimap(nb, buf, focus_notebook)
+  bind_minimap_toggle(nb, buf)
+  api.nvim_buf_create_user_command(buf, "MarimoHelp", function()
+    help(buf, "Each row is a cell in notebook order. Use j/k to preview a cell or / to search.")
+  end, { desc = "Show minimap keys" })
+  vim.keymap.set("n", "f", focus_notebook, { buffer = buf, desc = "marimo: Return to the previewed cell" })
+  for _, key in ipairs({ "q", "<Esc>" }) do
+    vim.keymap.set("n", key, "<Cmd>MarimoMinimap<CR>", { buffer = buf, desc = "marimo: Close the minimap" })
+  end
+end
+
 --- Commands and keys that work in both the notebook and a cell.
 ---@param nb marimo.ui.Notebook
 ---@param buf integer
@@ -60,6 +84,7 @@ local function common(nb, buf, current)
     end
   end
   command("Help", "Show keys and commands for this buffer", function() help(buf) end)
+  bind_minimap_toggle(nb, buf)
   command("Run", "Run this cell", on_cell(function(id) program:dispatch(Msg.invoked_run_cell(id, false)) end))
   command("RunNext", "Run and advance to the next cell", on_cell(function(id) program:dispatch(Msg.invoked_run_cell(id, true)) end))
   command("RunStale", "Run cells that need running", function() program:dispatch(Msg.invoked_run_stale()) end)
@@ -252,6 +277,21 @@ function M.cell(nb, id, buf)
   api.nvim_buf_create_user_command(buf, "MarimoNotebook", function() editor.leave(nb, id) end, { desc = "Back to the notebook" })
   map("n", "<Esc>", "<Cmd>MarimoNotebook<CR>", { desc = "Back to the notebook" })
   map("i", "<C-c>", "<Esc><Cmd>MarimoNotebook<CR>", { desc = "Back to the notebook" })
+
+  -- Neovim starts a directional window motion from a float by going back to
+  -- its parent. Start at the notebook so one motion reaches the right split.
+  api.nvim_buf_call(buf, function()
+    for _, key in ipairs({ "<C-w>l", "<C-w><C-l>", "<C-w><Right>" }) do
+      if vim.fn.mapcheck(key, "n") == "" then
+        map("n", key, function()
+          if nb.minimap and nb.float and nb.float.win == api.nvim_get_current_win() and nb.minimap.source_win == nb.float.parent then
+            return "<Cmd>MarimoNotebook<CR>" .. key
+          end
+          return key
+        end, { expr = true, desc = "Move to the window on the right" })
+      end
+    end
+  end)
 
   for _, wheel in ipairs({ "<ScrollWheelUp>", "<ScrollWheelDown>" }) do
     map({ "n", "i" }, wheel, function()

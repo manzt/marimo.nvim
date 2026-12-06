@@ -79,7 +79,55 @@ return {
     t.eq({ nil, "b" }, { nb.float, nb.selected })
   end,
 
-  ["MarimoHelp describes installed commands and mappings in either buffer"] = function()
+  ["the minimap opens beside a cell editor and reveals an offscreen search result"] = function()
+    local program = attach()
+    local nb = program.ui
+    local parent = api.nvim_get_current_win()
+    program:dispatch(Msg.received_events({ t.event("cell", t.cell("b", ("y = x + 1\n"):rep(60), 2)) }))
+    program:render()
+    keys("j<CR>")
+    local editor = nb.float.win
+    api.nvim_win_set_cursor(editor, { 2, 3 })
+    keys("<leader>mm")
+    local win, buf = nb.minimap.win, nb.minimap.buf
+    t.eq(editor, api.nvim_get_current_win())
+    t.eq({ 2, 3 }, api.nvim_win_get_cursor(editor))
+    keys("<C-w>l")
+    t.eq(win, api.nvim_get_current_win())
+    t.eq(nil, nb.float)
+    t.eq(2, api.nvim_win_get_cursor(win)[1])
+    keys("k")
+    vim.cmd.doautocmd("CursorMoved")
+    t.eq({ win, "a" }, { api.nvim_get_current_win(), nb.selected })
+    keys("/^z<CR>")
+    vim.cmd.doautocmd("CursorMoved")
+    vim.cmd.redraw()
+    t.eq({ win, "c" }, { api.nvim_get_current_win(), nb.selected })
+    assert(vim.fn.screenpos(parent, nb.frame.by_id.c.first, 1).row > 0, "the selected cell's source is on screen")
+    keys("f")
+    t.eq({ parent, "c" }, { api.nvim_get_current_win(), nb.selected })
+    keys("2k")
+    t.eq(1, api.nvim_win_get_cursor(win)[1], "notebook motions update the sidebar")
+    vim.cmd.MarimoMinimap()
+    t.eq({ false, false }, { api.nvim_win_is_valid(win), api.nvim_buf_is_valid(buf) })
+    t.eq(false, program.stopped)
+  end,
+
+  ["switching to the alternate buffer and back keeps the notebook attached"] = function()
+    local program = attach()
+    local nb = program.ui
+    local alt = api.nvim_create_buf(true, false)
+    api.nvim_set_current_buf(alt)
+    api.nvim_set_current_buf(nb.buf)
+    keys("<leader>mm<C-^>")
+    vim.wait(10)
+    t.eq({ alt, false }, { api.nvim_get_current_buf(), program.stopped })
+    keys("<C-^>")
+    t.eq(nb.buf, api.nvim_get_current_buf())
+    t.eq("a", nb.selected)
+  end,
+
+  ["MarimoHelp lists the installed commands and mappings for each notebook buffer"] = function()
     local nb = attach().ui
     local function help()
       vim.cmd.MarimoHelp()
@@ -98,6 +146,10 @@ return {
     assert(cell:match(":MarimoRun%s+Run this cell"))
     assert(cell:match("j%s+Down a notebook line"))
     assert(not cell:find(":MarimoAdd", 1, true))
+    keys("<leader>mm<C-w>l")
+    local sidebar = help()
+    assert(sidebar:find(":MarimoMinimap", 1, true))
+    assert(sidebar:match("f%s+Return to the previewed cell"))
   end,
 
   ["a cell re-entered from below is shown from its first line"] = function()

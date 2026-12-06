@@ -13,6 +13,7 @@ local output = require("marimo.ui.output")
 local jumps = require("marimo.ui.jumps")
 local lsp = require("marimo.ui.lsp")
 local keymaps = require("marimo.ui.keymaps")
+local minimap = require("marimo.ui.minimap")
 local text = require("marimo.lib.text")
 local uri = require("marimo.lib.uri")
 
@@ -97,6 +98,7 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 ---@field away? marimo.ui.Away A jump out of a cell took the notebook from its window. It stays attached until it is shown again.
 ---@field diagnosed table<integer, table<integer, vim.Diagnostic[]>> Published diagnostics and notebook previews from the previous draw, keyed by namespace and buffer.
 ---@field float? marimo.ui.Float The open cell editor.
+---@field minimap? marimo.ui.Minimap The notebook's open minimap.
 ---@field stale table<string, true> The cells whose frame says they need a run.
 ---@field stale_since table<string, integer> When each cell that will soon say so began to need one, in milliseconds.
 ---@field stale_timer? uv.uv_timer_t Redraws when the next such cell is due.
@@ -120,12 +122,13 @@ function Notebook:at(row)
   if last and row == last.last + 1 then return last, #spans end
 end
 
---- Prefer the focused notebook window or the parent of its focused cell editor.
---- Otherwise return any window showing the notebook.
+--- Find a window showing the notebook. Prefer the current window, the parent
+--- of the active cell editor, or the source window of the active minimap.
 ---@return integer?
 function Notebook:window()
   local win = api.nvim_get_current_win()
   if self.float and win == self.float.win then win = self.float.parent end
+  if self.minimap and win == self.minimap.win then win = self.minimap.source_win end
   if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == self.buf then return win end
   return vim.fn.win_findbuf(self.buf)[1]
 end
@@ -487,6 +490,7 @@ function Notebook:reselect()
   if id == self.selected or not self.frame then return end
   local left = self.selected
   self.selected = id
+  minimap.draw(self)
   api.nvim__redraw({ buf = self.buf, valid = false })
   -- Leaving a cell another client changed is taken as having seen the change.
   local seen = left and self.frame.cells[left]
@@ -507,10 +511,13 @@ function Notebook:focus(id, from)
   end
 end
 
---- Tell the loop if the notebook has left the screen: neither it nor a cell
---- of it is in a window. A cell the user split off is still a view of it.
+--- After a notebook or cell window closes, report when its last view is gone.
+--- BufWinLeave also fires on buffer switches such as Ctrl-^. The window is
+--- still valid in that case and can return to the live notebook.
 function Notebook:left()
+  local win = api.nvim_get_current_win()
   vim.schedule(function()
+    if api.nvim_win_is_valid(win) then return end
     if self.program.stopped or not api.nvim_buf_is_valid(self.buf) or #vim.fn.win_findbuf(self.buf) > 0 then return end
     if self.away then return end -- a jump took it from its window, and the user is expected back
     for _, cell in pairs(self.editors) do
@@ -573,6 +580,7 @@ function Notebook:draw(view)
   self.selected = self:current()
   self:settle(frame)
   self:decorate(frame)
+  minimap.draw(self)
   editor.draw(self, frame)
   diagnostics.draw(self, frame)
   lsp.draw(self, frame)
@@ -689,7 +697,10 @@ function M.create(program)
       api.nvim_win_set_cursor(0, { span.header, 0 })
     end
   end)
-  on("WinScrolled", function() editor.position(self) end)
+  on("WinScrolled", function()
+    editor.position(self)
+    self:reselect()
+  end)
   api.nvim_create_autocmd({ "WinResized", "VimResized", "TabEnter" }, { group = group, callback = function() program:schedule_render() end })
   on("BufWinLeave", function() self:left() end)
   on("BufLeave", function() jumps.left_notebook(self) end)

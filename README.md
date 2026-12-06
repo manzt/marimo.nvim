@@ -27,8 +27,10 @@ Run `:MarimoEdit` to save the notebook and attach, starting a host if needed.
 This works for new and existing `.py`, `.md`, `.markdown`, and `.qmd` files.
 For an unnamed buffer, run `:file notebook.py` first.
 
-- `:MarimoHelp` lists the keybindings for the current buffer
-- `:MarimoOpen` opens the host's web UI in the browser
+- `:MarimoHelp` lists the commands and keybindings for the current buffer.
+- `:MarimoMinimap` opens a sidebar beside the notebook and keeps your cursor in place.
+  Move into the sidebar to search for a cell. Run the command again to close it.
+- `:MarimoOpen` opens the host's web UI in the browser.
 
 ### Connect to a running host
 
