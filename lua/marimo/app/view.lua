@@ -259,7 +259,7 @@ function M.status(model, results)
   if state.status == "starting" then return "○ starting kernel", "… Starting" end
   if state.status == "stopping" then return "○ stopping", "… Stopping" end
   if state.status == "ended" and state.outcome and state.outcome.kind == "failed" then return "! kernel failed", "! Kernel failed" end
-  if state.status ~= "ready" then return "○ no kernel", "○ No kernel" end
+  if not kernel or state.status ~= "ready" then return "○ no kernel", "○ No kernel" end
   local busy, running = 0, false
   for _, id in ipairs(model.doc.order) do
     local result = results[id]
@@ -277,13 +277,11 @@ function M.status(model, results)
       queued = queued or run.state.status == "queued"
     end
   end
-  if busy > 0 then
-    local detail = busy == 1 and "… running 1 cell" or ("… running %d cells"):format(busy)
-    return detail, running and "… Running" or "… Queued"
-  end
-  if running then return "… running", "… Running" end
-  if queued then return "… queued", "… Queued" end
-  return "● ready", "● Ready"
+  if busy == 0 and not running and not queued then return "● ready", "● Ready" end
+  local activity = running and "Running" or "Queued"
+  local detail = "… " .. activity:lower()
+  if busy > 0 then detail = detail .. (" %d %s"):format(busy, busy == 1 and "cell" or "cells") end
+  return detail, "… " .. activity
 end
 
 ---@param model marimo.Model

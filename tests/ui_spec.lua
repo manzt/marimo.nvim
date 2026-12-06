@@ -722,7 +722,7 @@ return {
     assert(ok, err)
   end,
 
-  ["the stock statusline shows a missing kernel in the notebook and cell editor"] = function()
+  ["the stock statusline follows the kernel in the notebook and cell editor"] = function()
     local program = attach()
     local parent = api.nvim_get_current_win()
     local function line(win)
@@ -738,28 +738,26 @@ return {
     shows(cell, "○ No kernel")
     program:dispatch(runtime_event("ready"))
     program:render()
-    for _, win in ipairs({ cell, parent }) do
-      local text = line(win)
-      assert(text:find("demo.py", 1, true) and not text:find("kernel", 1, true), text)
-    end
+    shows(parent, "● Ready")
+    shows(cell, "● Ready")
     program:dispatch(Msg.received_events({ t.event("runtime", { id = "r1", state = { status = "ended", outcome = { kind = "stopped" } } }) }))
     program:render()
     shows(cell, "○ No kernel")
     program:dispatch(Msg.lost_connection())
     program:render()
-    shows(parent, "Reconnecting…")
-    shows(cell, "Reconnecting…")
+    shows(parent, "… Reconnecting")
+    shows(cell, "… Reconnecting")
     keys("<Esc>")
     vim.cmd("split")
-    shows(api.nvim_get_current_win(), "Reconnecting…")
+    shows(api.nvim_get_current_win(), "… Reconnecting")
     vim.cmd.enew()
     t.eq(vim.go.statusline, vim.wo.statusline, "an ordinary buffer inherits Neovim's statusline")
-    shows(parent, "Reconnecting…")
+    shows(parent, "… Reconnecting")
   end,
 
-  ["a custom statusline can display the notice with its own layout"] = function()
+  ["a custom statusline can display the kernel state with its own layout"] = function()
     local original = vim.go.statusline
-    local custom = "CUSTOM%=%{get(b:, 'marimo_runtime_notice', '')}"
+    local custom = "CUSTOM%=%{get(b:, 'marimo_kernel_status', '')}"
     vim.go.statusline = custom
     local ok, err = pcall(function()
       local program = attach()
@@ -769,7 +767,7 @@ return {
       assert(line():find("○ No kernel", 1, true), line())
       program:dispatch(runtime_event("ready"))
       program:render()
-      t.eq("CUSTOM", vim.trim(line()))
+      assert(line():find("● Ready", 1, true), line())
     end)
     vim.go.statusline = original
     assert(ok, err)

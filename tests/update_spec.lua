@@ -160,12 +160,28 @@ return {
     t.eq("○ no kernel", view(model).status)
     t.eq("● ready", runtime("r1", { status = "ready" }))
     update(model, Msg.received_events({ t.event("run", { id = "run1", state = { status = "queued" }, origin = { kind = "cells", cell_ids = { "a" } } }) }))
-    t.eq("… running 1 cell", view(model).status)
+    t.eq({ "… queued 1 cell", "… Queued" }, { view(model).status, view(model).kernel_status })
     t.eq("○ stopping", runtime("r1", { status = "stopping" }))
     t.eq("○ no kernel", runtime("r1", { status = "ended", outcome = { kind = "stopped" } }))
     t.eq("! kernel failed", runtime("r2", { status = "ended", outcome = { kind = "failed", message = "boom" } }))
     update(model, Msg.lost_connection())
     t.eq("○ reconnecting", view(model).status)
+  end,
+
+  ["the statusline tracks work outside notebook cells"] = function()
+    local model = t.live()
+    local function send(kind, record) update(model, Msg.received_events({ t.event(kind, record) })) end
+    local function run(status, runtime)
+      send("run", { id = "scratch", runtime_id = runtime, origin = { kind = "code", code = "42" }, state = { status = status } })
+      return view(model).kernel_status
+    end
+    send("runtime", { id = "kernel", state = { status = "starting", message = "Installing packages" } })
+    t.eq("… Starting", view(model).kernel_status)
+    send("runtime", { id = "kernel", state = { status = "ready" } })
+    t.eq("● Ready", run("running", "previous-kernel"))
+    t.eq("… Queued", run("queued", "kernel"))
+    t.eq("… Running", run("running", "kernel"))
+    t.eq("● Ready", run("completed", "kernel"))
   end,
 
   ["the host's analysis of the code is kept whole, replaced whole, and dropped on a reset"] = function()

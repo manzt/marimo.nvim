@@ -54,10 +54,7 @@ Requires Neovim 0.12+ and marimo 0.26+. With lazy.nvim, add `{ "manzt/marimo.nvi
 Kernel startup uses Neovim's built-in progress display by default. If you have
 [Fidget](https://github.com/j-hui/fidget.nvim) installed, marimo shows progress there automatically.
 
-The default statusline shows the kernel state beside the notebook name, from
-`○ No kernel` to `… Starting`, `● Ready`, and `… Running`. It also reports when
-Neovim is reconnecting to the host. In a custom statusline, add
-`%{get(b:, 'marimo_kernel_status', '')}` beside the filename.
+Add `%{get(b:, 'marimo_kernel_status', '')}` to your statusline to show the kernel status.
 
 Override any of these defaults with `setup`.
 
