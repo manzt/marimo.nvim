@@ -610,7 +610,8 @@ end
 --- Make the buffer, its marks, and the cell editor match a frame.
 ---@param view marimo.NotebookView
 function Notebook:draw(view)
-  if not api.nvim_buf_is_valid(self.buf) then return end
+  -- Drawing into an unloaded buffer would load it again as a plain one.
+  if not api.nvim_buf_is_loaded(self.buf) then return end
   local frame = frame_for(view, self:width())
   self:layout(frame)
   self.frame = frame
@@ -720,6 +721,14 @@ function M.create(program)
   local function on(event, callback) api.nvim_create_autocmd(event, { group = group, buffer = buf, callback = callback }) end
   on("Syntax", function() if self.frame then output_syntax(buf, self.frame.spans) end end)
   on("BufWriteCmd", function() self:save(vim.v.cmdbang == 1 and "" or nil) end)
+  -- `:edit!` empties the buffer and reads it again: redraw it instead.
+  on("BufReadCmd", function() program:schedule_render() end)
+  on("BufUnload", function()
+    -- `:bdelete` and `:bunload` leave the buffer in place but empty, with
+    -- the session still attached. Detach as `:bwipeout` does. `:edit!`
+    -- unloads too, but the buffer is loaded again by the time this runs.
+    vim.schedule(function() if not api.nvim_buf_is_loaded(buf) then self:close() end end)
+  end)
   on("BufWinEnter", function() self:fold(api.nvim_get_current_win()) end)
   on("WinEnter", function() -- the user is at the notebook, in whichever window of it
     if self.float and api.nvim_get_current_win() ~= self.float.win then editor.close(self) end

@@ -158,6 +158,18 @@ return {
     t.eq(3, selected_row())
   end,
 
+  [":edit! redraws the notebook and :bdelete detaches it"] = function()
+    local program = attach()
+    local nb = program.ui
+    local lines = api.nvim_buf_get_lines(nb.buf, 0, -1, false)
+    vim.cmd("edit!")
+    vim.wait(100, function() return #api.nvim_buf_get_lines(nb.buf, 0, -1, false) > 1 end, 5)
+    t.eq({ lines, "acwrite", "marimo-notebook", false }, { api.nvim_buf_get_lines(nb.buf, 0, -1, false), vim.bo[nb.buf].buftype, vim.bo[nb.buf].filetype, program.stopped })
+    vim.cmd("bdelete")
+    vim.wait(100, function() return program.stopped end, 5)
+    t.eq({ true, false }, { program.stopped, api.nvim_buf_is_valid(nb.buf) })
+  end,
+
   ["switching to the alternate buffer and back keeps the notebook attached"] = function()
     local program = attach()
     local nb = program.ui
