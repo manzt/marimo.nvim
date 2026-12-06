@@ -6,16 +6,17 @@ local config = require("marimo.config")
 local discovery = require("marimo.discovery")
 local effects = require("marimo.effects")
 
+local palette = require("marimo.ui.palette")
 local M = {}
 
 local ns = api.nvim_create_namespace("marimo-picker")
 
 --- The window's share of the editor, and the widest it gets.
-M.size = { width = 0.8, height = 0.8, max_width = 100 }
+M.size = palette.size
 
 --- How much of the editor behind the menu shows through its backdrop, in
 --- percent. 100 leaves the editor as it is.
-M.backdrop = 60
+M.backdrop = palette.blend
 
 -- Preferred picker bindings. A row hint uses the same key as the action.
 local shortcuts = {
@@ -64,23 +65,6 @@ local help = {
 ---@field watch? marimo.Watch Follows the hosts while the menu is open.
 ---@field ask? { key: string, lines: string[] } A question, or a note, under one row.
 
-local function highlights()
-  local links = {
-    MarimoPickerTitle = "IncSearch",
-    MarimoPickerTitleHelp = "Search",
-    MarimoPickerHeading = "Title",
-    MarimoPickerReady = "DiagnosticOk",
-    MarimoPickerDim = "Comment",
-    MarimoPickerKey = "Special",
-    MarimoPickerAsk = "WarningMsg",
-  }
-  for name, link in pairs(links) do
-    api.nvim_set_hl(0, name, { link = link, default = true })
-  end
-  api.nvim_set_hl(0, "MarimoPickerBold", { bold = true, default = true })
-  api.nvim_set_hl(0, "MarimoPickerBackdrop", { bg = "#000000", default = true })
-end
-
 --- Whether a notebook has a kernel.
 ---@param book marimo.Book
 local function live(book) return book.runtime == "starting" or book.runtime == "ready" or book.runtime == "stopping" end
@@ -128,21 +112,6 @@ local GRID = {
   gutter = 3,
   widest = 44, -- a name that would put the second column past this is left out of the reckoning
 }
-
---- Where the window goes. Its size follows the editor's, never what it shows.
----@return table config
-local function geometry()
-  local lines, columns = vim.o.lines - vim.o.cmdheight, vim.o.columns
-  local width = math.max(20, math.min(M.size.max_width, math.floor(columns * M.size.width)))
-  local height = math.max(3, math.floor(lines * M.size.height))
-  return {
-    relative = "editor",
-    width = width,
-    height = height,
-    row = math.max(0, math.floor((lines - height) / 2)),
-    col = math.max(0, math.floor((columns - width) / 2)),
-  }
-end
 
 --- The lines that hold rows, in order.
 ---@param menu marimo.ui.Picker
@@ -194,21 +163,13 @@ local function render(menu)
   local function gap() lines[#lines + 1] = "" end
   menu.rows = {}
   -- The title, in the middle, with the one key worth knowing before the rest.
-  local title, hint = " marimo ", ("  press %s for %s"):format(shortcuts.help.key, menu.help and "the notebooks" or "help")
+  local indent, heading = palette.heading(width, "marimo", menu.help and "the notebooks")
   gap()
-  put(math.max(0, math.floor((width - #title - #hint) / 2)), { { title, menu.help and "MarimoPickerTitleHelp" or "MarimoPickerTitle" }, { hint, "MarimoPickerDim" } })
+  put(indent, heading)
   gap()
 
   if menu.help then
-    -- A table, as in mason: what a key does, quietly, then the key.
-    local wide = 0
-    for _, entry in ipairs(help) do
-      wide = math.max(wide, #entry.desc)
-    end
-    put(GRID.heading, { { "Keyboard shortcuts", "MarimoPickerBold" } })
-    for _, entry in ipairs(help) do
-      put(GRID.heading, { { entry.desc .. (" "):rep(wide - #entry.desc + GRID.gutter), "MarimoPickerDim" }, { entry.key, "MarimoPickerKey" } })
-    end
+    palette.shortcuts(put, help)
     gap()
     put(GRID.heading, { { "Markers", "MarimoPickerBold" } })
     put(GRID.heading, { { "●", "MarimoPickerReady" }, { " kernel ready" .. (" "):rep(GRID.gutter), "MarimoPickerDim" }, { "○", "MarimoPickerDim" }, { " no kernel, or one starting or stopping", "MarimoPickerDim" } })
@@ -345,7 +306,6 @@ local function close(menu)
   if menu.watch then menu.watch.close() end
   menu.watch = nil
   if api.nvim_win_is_valid(menu.win) then api.nvim_win_close(menu.win, true) end
-  if menu.backdrop and api.nvim_win_is_valid(menu.backdrop) then api.nvim_win_close(menu.backdrop, true) end
 end
 
 ---@param menu marimo.ui.Picker
@@ -501,33 +461,11 @@ end
 --- Open the notebook picker and follow local host catalogs until it closes.
 ---@return marimo.ui.Picker
 function M.open()
-  highlights()
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].filetype = "marimo-picker"
   local menu = { buf = buf, books = {}, hosts = {}, errors = {}, rows = {}, loading = true, help = false }
-  -- The editor behind is dimmed, so the menu reads as the one thing in front.
-  if M.backdrop < 100 and vim.o.termguicolors then
-    local behind = api.nvim_create_buf(false, true)
-    vim.bo[behind].bufhidden = "wipe"
-    menu.backdrop = api.nvim_open_win(behind, false, {
-      relative = "editor",
-      width = vim.o.columns,
-      height = vim.o.lines,
-      row = 0,
-      col = 0,
-      style = "minimal",
-      focusable = false,
-      border = "none",
-      zindex = 44,
-    })
-    vim.wo[menu.backdrop].winhighlight = "Normal:MarimoPickerBackdrop"
-    vim.wo[menu.backdrop].winblend = M.backdrop
-  end
-  -- No border of its own: the window takes the user's 'winborder'.
-  menu.win = api.nvim_open_win(buf, true, vim.tbl_extend("force", geometry(), { style = "minimal", zindex = 45 }))
-  vim.wo[menu.win].cursorline = true
-  vim.wo[menu.win].wrap = false
+  menu.win = palette.open(buf, { size = M.size, blend = M.backdrop, resize = function() render(menu) end })
 
   local function bind(shortcut, action, alias)
     vim.keymap.set("n", alias or shortcut.key, function() action(menu) end, { buffer = buf, nowait = true, desc = shortcut.desc })
@@ -580,17 +518,6 @@ function M.open()
     buffer = buf,
     callback = function()
       if next(menu.rows) and not menu.rows[line()] then step(0) end
-    end,
-  })
-  api.nvim_create_autocmd("VimResized", {
-    buffer = buf,
-    callback = function()
-      if not api.nvim_win_is_valid(menu.win) then return end
-      api.nvim_win_set_config(menu.win, geometry())
-      if menu.backdrop and api.nvim_win_is_valid(menu.backdrop) then
-        api.nvim_win_set_config(menu.backdrop, { relative = "editor", row = 0, col = 0, width = vim.o.columns, height = vim.o.lines })
-      end
-      render(menu)
     end,
   })
   api.nvim_create_autocmd("WinLeave", {

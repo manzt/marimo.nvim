@@ -88,6 +88,7 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 ---@field by_id table<string, marimo.Span>
 
 ---@class marimo.ui.Notebook
+---@field env? marimo.ui.Env
 ---@field program marimo.Program
 ---@field buf integer
 ---@field uri string

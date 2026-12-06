@@ -288,18 +288,18 @@ return {
     assert(overview:find(":MarimoDuplicate", 1, true))
     t.eq("", vim.fn.maparg("<LocalLeader>a", "n"))
     t.eq("", vim.fn.maparg("<LocalLeader>d", "n"))
-    assert(overview:match("yy%s+Yank the cell"))
-    assert(not overview:match("dd%s+Delete the cell"))
+    assert(overview:match("Yank the cell%s+yy"))
+    assert(not overview:match("Delete the cell%s+dd"))
     keys("<CR>")
     local cell = help()
     assert(cell:find(":MarimoNotebook", 1, true))
-    assert(cell:match(":MarimoRun%s+Run this cell"))
-    assert(cell:match("j%s+Down a notebook line"))
+    assert(cell:match("Run this cell%s+:MarimoRun"))
+    assert(cell:match("Down a notebook line%s+j"))
     assert(not cell:find(":MarimoAdd", 1, true))
     keys("<leader>mm<C-w>l")
     local sidebar = help()
     assert(sidebar:find(":MarimoMinimap", 1, true))
-    assert(sidebar:match("f%s+Return to the previewed cell"))
+    assert(sidebar:match("Return to the previewed cell%s+f"))
   end,
 
   ["a cell re-entered from below is shown from its first line"] = function()
@@ -755,6 +755,50 @@ return {
       }, reports)
     end)
     package.loaded[module] = original
+    assert(ok, err)
+  end,
+
+  ["package sync streams into the environment opened from a cell"] = function()
+    local program = attach()
+    program.model.ops["runtime.execute"] = true
+    program:dispatch(runtime_event("ready"))
+    keys("<CR>")
+    local cell = api.nvim_get_current_win()
+    vim.cmd.MarimoEnv()
+    local panel = api.nvim_get_current_win()
+    assert(panel ~= cell)
+    local z = api.nvim_win_get_config(panel).zindex
+    assert(z > api.nvim_win_get_config(cell).zindex)
+    local env = program.ui.env
+    local snapshot = { backend = "uv", rows = { "marimo" }, roots = {}, nodes = {}, manifest = "" }
+    env:receive({ snapshot = snapshot })
+    local function label()
+      local ns = api.nvim_get_namespaces()["marimo.env.header"]
+      local mark = api.nvim_buf_get_extmark_by_id(env.buffers.rows, ns, 1, { details = true })
+      local section = mark[3].virt_lines[#mark[3].virt_lines]
+      return vim.trim(section[#section][1])
+    end
+    local cmd = require("marimo.app.cmd")
+    local fidget = "fidget.progress.handle"
+    local original, notify, messages = package.loaded[fidget], vim.notify, {}
+    local popup = function(...) table.insert(messages, { ... }) end
+    package.loaded[fidget], vim.notify = { create = popup }, popup
+    local ok, err = pcall(function()
+      program.model.env_request = nil -- the test supplies the host's read response
+      keys("S")
+      t.eq("Syncing…", label())
+      program:run({ cmd.env_progress("Installing click") })
+      t.eq("Installing click", label())
+      env:receive({ snapshot = snapshot })
+      t.eq("Environment synced", label())
+      t.eq({}, messages)
+      program.model.env_request = nil
+      keys("Sq")
+      program:run({ cmd.env_progress("Installing click"), cmd.env_result({ snapshot = snapshot }) })
+      t.eq({ { "marimo: demo.py · Environment synced", vim.log.levels.INFO } }, messages)
+    end)
+    package.loaded[fidget], vim.notify = original, notify
+    program.ui:close()
     assert(ok, err)
   end,
 

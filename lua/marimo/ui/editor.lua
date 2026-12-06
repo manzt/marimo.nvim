@@ -104,6 +104,7 @@ local function geometry(nb, parent, span, buf)
   return {
     relative = "win",
     win = parent,
+    zindex = (api.nvim_win_get_config(parent).zindex or 0) + 1,
     bufpos = { span.first - 1, 0 },
     row = 0,
     col = -gutter_width,
