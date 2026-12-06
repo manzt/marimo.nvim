@@ -479,7 +479,7 @@ end
 
 --- Start a kernel for the notebook under the cursor.
 ---@param menu marimo.ui.Picker
-local function start(menu)
+local function start_kernel(menu)
   local row = current(menu)
   if not row or not row.book then return end
   if live(row.book) then return effects.notify(row.book.path .. (" is running. %s restarts it."):format(shortcuts.restart.key)) end
@@ -489,7 +489,7 @@ end
 
 --- Replace the kernel of the notebook under the cursor with a new one.
 ---@param menu marimo.ui.Picker
-local function restart(menu)
+local function restart_kernel(menu)
   local row = current(menu)
   if not row or not row.book then return end
   if not live(row.book) then return effects.notify(row.book.path .. (" is not running. %s starts it."):format(shortcuts.start.key)) end
@@ -498,7 +498,7 @@ local function restart(menu)
   end
 end
 
---- Show the menu.
+--- Open the notebook picker and follow local host catalogs until it closes.
 ---@return marimo.ui.Picker
 function M.open()
   highlights()
@@ -536,8 +536,8 @@ function M.open()
   bind(shortcuts.edit, edit)
   bind(shortcuts.filter, filter)
   bind(shortcuts.stop, stop)
-  bind(shortcuts.start, start)
-  bind(shortcuts.restart, restart)
+  bind(shortcuts.start, start_kernel)
+  bind(shortcuts.restart, restart_kernel)
   bind(shortcuts.refresh, function()
     if menu.watch then menu.watch.refresh() end
   end)

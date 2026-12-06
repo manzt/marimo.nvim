@@ -5,6 +5,6 @@ local function command(name, method, desc)
   vim.api.nvim_create_user_command(name, function() require("marimo")[method]() end, { desc = desc })
 end
 
-command("Marimo", "pick", "Pick a notebook from running marimo hosts")
-command("MarimoEdit", "edit", "Attach to the current notebook file, starting a host if needed")
-command("MarimoOpen", "open", "Show the current notebook in the host's own interface")
+command("Marimo", "pick", "Browse notebooks on running local hosts")
+command("MarimoEdit", "edit", "Edit the current notebook file in Neovim, starting a host if needed")
+command("MarimoOpen", "open", "Open the current notebook in its host's interface")
