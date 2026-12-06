@@ -60,6 +60,21 @@ return {
     assert(ok, err)
   end,
 
+  ["a message that fails is reported, and the loop goes on to the next"] = function()
+    local program = attach()
+    local notify, said = vim.notify, {}
+    vim.notify = function(text) said[#said + 1] = text end
+    local ok, err = pcall(function()
+      program:dispatch(Msg.received_events({ { name = "cell", data = {} } }))
+      program:dispatch(Msg.received_events({ t.event("cell", t.cell("c", "w", 2)) }))
+      vim.wait(100, function() return #said > 0 end, 5)
+    end)
+    vim.notify = notify
+    assert(ok, err)
+    t.eq({ 1, "w" }, { #said, program.model.records.cell.c.code })
+    assert(said[1]:find("failed to handle received_events", 1, true), said[1])
+  end,
+
   ["the notebook shows each cell's source between blank frame rows"] = function()
     local nb = attach().ui
     t.eq({ "", "x = 1", "", "", "", "y = x + 1", "z = y * 2", "y", "", "", "", "z", "", "", "" }, api.nvim_buf_get_lines(nb.buf, 0, -1, false))

@@ -53,7 +53,15 @@ function Program:dispatch(msg, locked)
   if self.busy then return end -- a message sent while handling another waits its turn
   self.busy = true
   while #self.queue > 0 and not self.stopped do
-    self:run(app.update(self.model, table.remove(self.queue, 1)), locked)
+    local head = table.remove(self.queue, 1)
+    -- A message that fails is reported and dropped. Raised from here, it
+    -- would leave `busy` set, and every later message would wait forever.
+    local ok, err = xpcall(function() self:run(app.update(self.model, head), locked) end, debug.traceback)
+    if not ok then
+      vim.schedule(function()
+        effects.notify(("failed to handle %s; the view may be out of date\n%s"):format(head.type, err), "error")
+      end)
+    end
   end
   self.busy = false
   if self.stopped then return end
