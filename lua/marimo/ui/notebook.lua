@@ -104,6 +104,7 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 ---@field stale table<string, true> The cells whose frame says they need a run.
 ---@field stale_since table<string, integer> When each cell that will soon say so began to need one, in milliseconds.
 ---@field stale_timer? uv.uv_timer_t Redraws when the next such cell is due.
+---@field tick_pending? boolean A visible running cell has requested the next clock redraw.
 local Notebook = {}
 Notebook.__index = Notebook
 
@@ -356,6 +357,13 @@ function Notebook:settle(frame)
   end
 end
 
+local function duration(seconds)
+  local ms = math.floor(seconds * 1000 + 0.5)
+  if ms < 1000 then return ("%dms"):format(ms) end
+  if ms < 60000 then return ("%.1fs"):format(ms / 1000) end
+  return ("%dm%02ds"):format(math.floor(ms / 60000), math.floor(ms / 1000) % 60)
+end
+
 --- The chunks for a cell's top edge, with its labels at the right.
 --- Labels that do not fit are dropped from the left.
 ---@param span marimo.Span
@@ -378,13 +386,17 @@ function Notebook:top_edge(span, width, hl)
     labels[#labels + 1] = { ("%d diagnostics"):format(count), "Comment" }
   end
   if cell.waiting then labels[#labels + 1] = { cell.waiting, "MarimoWaiting" } end
+  if cell.elapsed then labels[#labels + 1] = { duration(cell.elapsed), "Comment" } end
+  if cell.running_since then
+    local sec, usec = vim.uv.gettimeofday()
+    local elapsed = math.max(0, sec + usec / 1e6 - cell.running_since)
+    labels[#labels + 1] = { "running " .. duration(elapsed), "DiagnosticInfo" }
+  end
   if run then labels[#labels + 1] = { M.run_label, "MarimoRun" } end
   local strokes
   while #labels > 0 do
     strokes = width - 5 - 2 * (#labels - 1) -- the corners, the gap before the labels, and the final stroke
-    for _, label in ipairs(labels) do
-      strokes = strokes - vim.fn.strdisplaywidth(label[1])
-    end
+    for _, label in ipairs(labels) do strokes = strokes - vim.fn.strdisplaywidth(label[1]) end
     if strokes >= 1 then break end
     table.remove(labels, 1)
   end
@@ -435,6 +447,14 @@ api.nvim_set_decoration_provider(edges, {
         local hl = self:edge(span.id)
         if span.header > top then
           mark(span.header, { virt_text = (self:top_edge(span, width, hl)), virt_text_win_col = 0 })
+          -- Repaint visible clocks without rebuilding the notebook or its outputs.
+          if frame.cells[span.id].running_since and not self.tick_pending then
+            self.tick_pending = true
+            vim.defer_fn(function()
+              self.tick_pending = nil
+              if not self.program.stopped then api.nvim__redraw({ buf = buf, valid = false, flush = true }) end
+            end, 100)
+          end
         end
         for row = math.max(span.first, top + 1), math.min(span.bottom - 1, bottom + 1) do
           -- Diagnostic virtual text uses Neovim's default extmark priority (0x1000).

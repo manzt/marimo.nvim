@@ -571,6 +571,45 @@ return {
     t.eq({}, labels())
   end,
 
+  ["cell headers time the current execution even while showing its predecessor's output"] = function()
+    local program = attach()
+    local nb = program.ui
+    local function labels(width)
+      return vim.tbl_map(function(chunk) return { chunk[1], chunk[2] } end,
+        vim.list_slice((nb:top_edge(nb.frame.by_id.a, width, "Edge")), 2))
+    end
+    local events = t.result("a", "x = 1", { mimetype = "text/plain", data = "1" })
+    local state = events[2].data.execution.state
+    state.started_at = "2026-12-06T23:59:59.950Z"
+    state.completed_at = "2026-12-06T19:00:00.034-05:00"
+    local cell = t.cell("a", "x = 1", 2)
+    cell.name = "load_data"
+    events[#events + 1] = t.event("cell", cell)
+    program:dispatch(Msg.received_events(events))
+    program:render()
+    local header = labels(40)
+    t.eq({ { "load_data", "MarimoCellName" }, { "84ms", "Comment" }, { "▶ Run", "MarimoRun" } },
+      { header[1], header[3], header[5] })
+    t.eq({ "▶ Run", "MarimoRun" }, labels(12)[1], "the run button fits before the timer in a narrow split")
+    keys("j")
+    t.eq({ " ─╮", "Edge" }, labels(40)[4], "the unfocused header ends after the duration")
+    keys("k")
+
+    local next_run = { id = "new", cell_id = "a", runtime_id = "r1", state = { status = "queued" } }
+    local function draw()
+      program:dispatch(Msg.received_events({ t.event("execution", next_run) }))
+      program:render()
+      return labels(40)[3] -- the first label after the name
+    end
+    t.eq({ "▶ Run", "MarimoRun" }, draw(), "queue time is excluded")
+    next_run.state = { status = "running", started_at = os.date("!%Y-%m-%dT%H:%M:%SZ", os.time() - 2) }
+    local running = draw()
+    assert(running[1]:match("^running %d+%.%ds$") and running[2] == "DiagnosticInfo")
+    next_run.state = { status = "completed", outcome = { kind = "succeeded" }, depends_on = {} }
+    next_run.created_at = "2"
+    t.eq({ "▶ Run", "MarimoRun" }, draw(), "completion without timestamps clears the live timer")
+  end,
+
   ["renaming uses the selected cell and preserves its source and LSP rename mapping"] = function()
     local program = attach()
     local nb = program.ui

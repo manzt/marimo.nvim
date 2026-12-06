@@ -13,6 +13,7 @@ local M = {}
 ---@field reason? "not run"|"previous runtime"|"source changed"|"interrupted"|"inputs changed" Why the cell should run again.
 ---@field uninstantiated? "not run"|"previous runtime" The notebook's runtime has not produced a result for the cell.
 ---@field pending boolean Work for this cell is queued or running.
+---@field latest? marimo.protocol.Execution The execution being timed, even while its predecessor's output is still visible.
 ---@field execution? string The execution whose output is shown.
 ---@field display marimo.ExecutionDisplay The execution whose output is on screen.
 ---@field input? marimo.protocol.Input A prompt the running code is waiting on.
@@ -122,6 +123,7 @@ function M.index(records, retained)
   local results = {} ---@type table<string, marimo.CellResult>
   for id, cell in pairs(records.cell) do
     local running, last = active[id], completed[id]
+    local latest = running or last
     local pending = running ~= nil or requested[id] == true
     local state = running and running.state.status or (pending and "queued" or "idle") ---@type string
     if last and not pending then state = last.state.outcome.kind end
@@ -138,7 +140,7 @@ function M.index(records, retained)
     local reason
     if uninstantiated and (cell.code == nil or cell.code:find("%S")) then
       reason = uninstantiated
-    elseif (running or last) and cell.code_fingerprint ~= (running or last).code_fingerprint then
+    elseif latest and cell.code_fingerprint ~= latest.code_fingerprint then
       reason = "source changed"
     elseif state == "cancelled" then
       reason = "interrupted"
@@ -150,6 +152,7 @@ function M.index(records, retained)
       reason = reason,
       uninstantiated = uninstantiated,
       pending = pending,
+      latest = latest,
       execution = shown and shown.id,
       display = executions.display(shown, shown and console[shown.id] or {}, shown and output[shown.id]),
       input = running and prompts[running.id] or nil,
