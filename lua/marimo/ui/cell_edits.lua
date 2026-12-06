@@ -36,7 +36,6 @@ function M.duplicate(nb, id) nb:edit_cells(Msg.invoked_duplicate_cell(id or "", 
 -- A cell register holds linewise text for other buffers and the original
 -- cell boundaries for a later put in any notebook.
 local function store_cells(nb, ids, register, deleting)
-  if #ids == 0 or register == "_" then return end
   local cells = {}
   for _, id in ipairs(ids) do
     cells[#cells + 1] = table.concat(nb.frame.by_id[id].lines, "\n")
@@ -64,18 +63,15 @@ local function store_cells(nb, ids, register, deleting)
   vim.fn.setreg('"', { points_to = register:lower() })
 end
 
+--- Yank or delete whole cells using the register selected for the operator.
 ---@param nb marimo.ui.Notebook
+---@param operator "y"|"d"
 ---@param ids string[]
 ---@param register string
-function M.yank(nb, ids, register) store_cells(nb, ids, register, false) end
-
----@param nb marimo.ui.Notebook
----@param ids string[]
----@param register string
-function M.delete(nb, ids, register)
+function M.apply_operator(nb, operator, ids, register)
   if #ids == 0 then return end
-  store_cells(nb, ids, register, true)
-  nb:edit_cells(Msg.invoked_delete_cells(ids))
+  if register ~= "_" then store_cells(nb, ids, register, operator == "d") end
+  if operator == "d" then nb:edit_cells(Msg.invoked_delete_cells(ids)) end
 end
 
 ---@param nb marimo.ui.Notebook

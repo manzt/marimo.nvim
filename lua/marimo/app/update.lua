@@ -557,13 +557,14 @@ function handlers.invoked_move_cells(model, msg)
   local order = model.doc and model.doc.order or {}
   local ids = msg.ids
   local first = position(order, ids[1])
-  if not first or not vim.deep_equal(ids, vim.list_slice(order, first, first + #ids - 1)) then return {} end
+  if not first then return {} end
   local target = math.max(1, math.min(#order - #ids + 1, first + msg.delta))
   if target == first then return {} end
   -- When moving down, the destination follows the last row the block crosses.
   local after = order[target > first and target + #ids - 1 or target - 1] or ""
   local steps = {}
-  for _, id in ipairs(ids) do
+  for offset, id in ipairs(ids) do
+    if order[first + offset - 1] ~= id then return {} end -- The host reordered the selection.
     steps[#steps + 1] = { kind = "place", id = id, after = after }
     after = id
   end

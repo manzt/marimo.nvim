@@ -48,26 +48,14 @@ local function bind_minimap_toggle(nb, buf)
 end
 
 -- The same cell operations apply to a minimap row and a notebook frame.
--- Each view supplies its mappings so notebook output can keep native motions.
+-- A sidebar mapping previews its row and passes the notebook window to the action.
 ---@param nb marimo.ui.Notebook
 ---@param buf integer
----@param map fun(key: string, action: fun(), desc: string, mode?: string|string[])
-local function bind_cell_edits(nb, buf, map)
+---@param map fun(key: string, action: fun(win?: integer), desc: string, mode?: string|string[])
+---@param current fun(): string? The cell under the cursor in this view.
+local function bind_cell_edits(nb, buf, map, current)
   local sidebar = buf ~= nb.buf
   local editor = require("marimo.ui.editor")
-  local function cursor_index()
-    local row = vim.fn.line(".")
-    if sidebar then return row end
-    local _, index = nb:at(row)
-    return index
-  end
-  local function current()
-    return nb.frame and nb.frame.order[cursor_index()]
-  end
-  local function counted()
-    local first = cursor_index()
-    return nb.frame and first and vim.list_slice(nb.frame.order, first, first + vim.v.count1 - 1) or {}
-  end
   local function selected()
     vim.cmd("normal! \27")
     local first, last = vim.fn.line("'<"), vim.fn.line("'>")
@@ -88,26 +76,31 @@ local function bind_cell_edits(nb, buf, map)
   map(sidebar and "O" or "a", function() open_new(true) end, "Add a cell above and edit it")
   map("]<Space>", function() edits.add(nb, current(), false, vim.v.count1, true) end, "Add blank cells below")
   map("[<Space>", function() edits.add(nb, current(), true, vim.v.count1, true) end, "Add blank cells above")
-  map("dd", function() edits.delete(nb, counted(), vim.v.register) end, "Delete the cell")
-  map("yy", function() edits.yank(nb, counted(), vim.v.register) end, "Yank the cell")
   map("p", function() edits.put(nb, current(), false, vim.v.register, vim.v.count1) end, "Paste cells below")
   map("P", function() edits.put(nb, current(), true, vim.v.register, vim.v.count1) end, "Paste cells above")
   map("u", function() nb:edit_cells(Msg.invoked_undo()) end, "Undo the last change to the cells")
   map("<C-r>", function() nb:edit_cells(Msg.invoked_redo()) end, "Redo the last change to the cells")
-  for key, action in pairs({ y = edits.yank, d = edits.delete }) do
+  for key, verb in pairs({ y = "Yank", d = "Delete" }) do
+    map(key .. key, function(win)
+      local _, first = nb:at(api.nvim_win_get_cursor(win or 0)[1])
+      if first then
+        local ids = vim.list_slice(nb.frame.order, first, first + vim.v.count1 - 1)
+        edits.apply_operator(nb, key, ids, vim.v.register)
+      end
+    end, verb .. " the cell")
     map(key, function()
       local register = vim.v.register
       if sidebar and vim.fn.mode() ~= "V" then
         return vim.cmd.normal({ args = { '"' .. register .. key }, bang = true })
       end
-      action(nb, selected(), register)
-    end, key == "y" and "Yank the selected cells" or "Delete the selected cells", "x")
+      edits.apply_operator(nb, key, selected(), register)
+    end, verb .. " the selected cells", "x")
   end
   for key, delta in pairs({ ["]e"] = 1, ["[e"] = -1 }) do
     map(key, function()
       local active, distance = current(), delta * vim.v.count1
       local ids = vim.fn.mode() == "n" and { active } or selected()
-      if #ids == 0 then return end
+      if not active or #ids == 0 then return end
       nb:edit_cells(Msg.invoked_move_cells(ids, distance))
       nb:focus(active)
     end, delta > 0 and "Move cells down" or "Move cells up", { "n", "x" })
@@ -144,7 +137,7 @@ function M.minimap(nb, buf, preview, toggle_dependencies)
       if win then action(win) end
     end, { buffer = buf, desc = "marimo: " .. desc })
   end
-  bind_cell_edits(nb, buf, map)
+  bind_cell_edits(nb, buf, map, function() return nb.frame and nb.frame.order[vim.fn.line(".")] end)
   map("f", api.nvim_set_current_win, "Return to the previewed cell")
   map("<CR>", toggle_dependencies, "Toggle the overview and dependency view")
   for _, key in ipairs({ "q", "<Esc>" }) do
@@ -299,7 +292,7 @@ function M.notebook(nb)
     end, "Extend a linewise selection by cells", "x")
   end
 
-  bind_cell_edits(nb, buf, map)
+  bind_cell_edits(nb, buf, map, current)
 end
 
 --- Keys for a cell buffer, shown in the editor window.

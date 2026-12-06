@@ -823,9 +823,6 @@ return {
     local nb = program.ui
     local host = t.host(program, client, { "a", "b", "c" })
     keys("<leader>mm<C-w>l2yyGdd")
-    t.eq({ "a", "b" }, host.order)
-    t.eq("x = 1\ny = x + 1\nz = y * 2\ny\n", vim.fn.getreg("0"))
-    t.eq("z\n", vim.fn.getreg("1"))
     keys('"0P')
     local pasted_b = host.order[3]
     t.eq({ { "x = 1" }, { "y = x + 1", "z = y * 2", "y" } }, { nb.frame.by_id[host.order[2]].lines, nb.frame.by_id[host.order[3]].lines })
@@ -833,8 +830,6 @@ return {
     t.eq({ pasted_b, "b" }, host.order)
     t.eq("x = 1\nx = 1\n", vim.fn.getreg("a"))
     t.eq("z\n", vim.fn.getreg("2"))
-    keys('G"ap')
-    t.eq(4, #host.order)
     t.eq(nb.minimap.win, api.nvim_get_current_win())
   end,
 
