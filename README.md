@@ -9,7 +9,7 @@ A Neovim client for the [marimo host protocol](https://github.com/marimo-team/ma
 ## Highlights
 
 - Edit cells as buffers, synced as you type.
-- Run cells [reactively](https://docs.marimo.io/guides/reactivity/) with streamed output and [inline images](https://sw.kovidgoyal.net/kitty/graphics-protocol/).
+- Run cells [reactively](https://docs.marimo.io/guides/reactivity/) with streamed outputs.
 - Use [ty](https://docs.astral.sh/ty/), [ruff](https://docs.astral.sh/ruff/), and [pyrefly](https://pyrefly.org/) across cells.
 - Catch [multiple definitions](https://docs.marimo.io/guides/understanding_errors/multiple_definitions/) and [cycles](https://docs.marimo.io/guides/understanding_errors/cycles/) as you edit.
 - Jump between cells with a [minimap](#jump-between-cells).
