@@ -87,41 +87,66 @@ function M.heading(width, label, back, close_only)
   }
 end
 
-function M.shortcuts(put, entries, section)
+---@alias marimo.ui.PaletteChunk { [1]: string, [2]: string? } Text and an optional highlight group.
+---@alias marimo.ui.AddPaletteLine fun(indent: integer, chunks: marimo.ui.PaletteChunk[]): integer
+
+--- Append a section of shortcuts with the keys aligned after their descriptions.
+---@param add_line marimo.ui.AddPaletteLine
+---@param entries { key: string, desc: string }[]
+---@param section? string
+function M.shortcuts(add_line, entries, section)
   local width = 0
   for _, entry in ipairs(entries) do width = math.max(width, #entry.desc) end
-  put(2, { { section or "Keyboard shortcuts", "MarimoPickerBold" } })
+  add_line(2, { { section or "Keyboard shortcuts", "MarimoPickerBold" } })
   for _, entry in ipairs(entries) do
-    put(2, { { entry.desc .. (" "):rep(width - #entry.desc + 3), "MarimoPickerDim" }, { entry.key, "MarimoPickerKey" } })
+    add_line(2, { { entry.desc .. (" "):rep(width - #entry.desc + 3), "MarimoPickerDim" }, { entry.key, "MarimoPickerKey" } })
   end
 end
 
--- Read-only palettes use ordinary buffer lines, so text can be searched and yanked.
-function M.show(title, body)
-  local buf = api.nvim_create_buf(false, true)
-  vim.bo[buf].bufhidden = "wipe"
-  local ns = api.nvim_create_namespace("marimo.palette")
-  local win
-  local function draw()
-    local lines, spans = { "" }, {}
-    local function put(indent, pieces)
-      local line = (" "):rep(indent)
-      for _, piece in ipairs(pieces) do
-        if piece[2] then spans[#spans + 1] = { #lines, #line, #line + #piece[1], piece[2] } end
-        line = line .. piece[1]
-      end
-      lines[#lines + 1] = line
+local ns = api.nvim_create_namespace("marimo.palette")
+
+--- Build one frame of a palette. Each call to `add_line` returns its one-based
+--- row so the picker can associate that row with a notebook or host.
+---@param buf integer Destination buffer.
+---@return marimo.ui.AddPaletteLine add_line
+---@return fun() finish Replace the buffer contents and highlights, then leave it read-only.
+function M.writer(buf)
+  local lines, spans = {}, {}
+  local function add_line(indent, pieces)
+    local line = (" "):rep(indent)
+    for _, piece in ipairs(pieces) do
+      if piece[2] and #piece[1] > 0 then spans[#spans + 1] = { #lines, #line, #line + #piece[1], piece[2] } end
+      line = line .. piece[1]
     end
-    put(M.heading(api.nvim_win_get_width(win), title, nil, true))
-    put(0, {})
-    body(put)
+    lines[#lines + 1] = line
+    return #lines
+  end
+  local function finish()
     vim.bo[buf].modifiable = true
     api.nvim_buf_set_lines(buf, 0, -1, false, lines)
     vim.bo[buf].modifiable = false
     api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-    for _, span in ipairs(spans) do
-      api.nvim_buf_set_extmark(buf, ns, span[1], span[2], { end_col = span[3], hl_group = span[4] })
+    for i, span in ipairs(spans) do
+      api.nvim_buf_set_extmark(buf, ns, span[1], span[2], { end_col = span[3], hl_group = span[4], priority = 100 + i })
     end
+  end
+  return add_line, finish
+end
+
+--- Open a read-only palette. The body is drawn again when the editor resizes.
+---@param title string
+---@param body fun(add_line: marimo.ui.AddPaletteLine)
+function M.show(title, body)
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+  local win
+  local function draw()
+    local add_line, finish = M.writer(buf)
+    add_line(0, {})
+    add_line(M.heading(api.nvim_win_get_width(win), title, nil, true))
+    add_line(0, {})
+    body(add_line)
+    finish()
   end
   win = M.open(buf, { wrap = true, resize = draw })
   draw()
