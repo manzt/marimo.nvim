@@ -9,6 +9,7 @@
 -- events come in bursts.
 
 local app = require("marimo.app.update")
+local Cmd = require("marimo.app.cmd")
 local effects = require("marimo.effects")
 local sync = require("marimo.app.sync")
 local view = require("marimo.app.view").view
@@ -22,6 +23,7 @@ local M = {}
 ---@field host_job? integer A host this Neovim started, stopped on detach.
 ---@field on_stop fun() Called once when the notebook is detached.
 ---@field requests integer How many requests this loop has made; numbers their keys.
+---@field report_progress? fun(cmd: marimo.Cmd.Progress) Updates this notebook's kernel startup message.
 ---@field private queue marimo.Msg[]
 ---@field private busy boolean
 ---@field private drawing boolean
@@ -106,6 +108,8 @@ function Program:stop()
   if self.stream then self.stream() end
   if self.host_job then pcall(vim.fn.jobstop, self.host_job) end
   self.on_stop()
+  -- Let progress listeners update their own UI after BufWipeout has finished.
+  if self.report_progress then self:run({ Cmd.progress("cancel", "Notebook detached") }, true) end
 end
 
 ---@class marimo.ProgramOpts

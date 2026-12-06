@@ -122,6 +122,19 @@ function M.kernel(model)
   return latest
 end
 
+--- A run can be waiting for a kernel before the host publishes its runtime.
+---@param model marimo.Model
+---@return string? message What the kernel is doing as it starts.
+function M.starting(model)
+  if model.phase ~= "live" then return nil end
+  local kernel = M.kernel(model)
+  local state = kernel and kernel.state or {}
+  if state.status == "starting" then
+    return type(state.message) == "string" and state.message ~= "" and state.message or "Starting kernel"
+  end
+  if model.pending_run and model.pending_run.started and state.status ~= "ready" then return "Starting kernel" end
+end
+
 ---@class marimo.Environment
 ---@field runtime string The kernel that was asked.
 ---@field prefix? string Its `sys.prefix`, once it has answered.

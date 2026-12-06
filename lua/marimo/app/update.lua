@@ -274,7 +274,8 @@ function handlers.got_start_reply(model, msg)
   if result.ok then
     local runtime = result.data
     if runtime.id and runtime.state then
-      model.records.runtime[runtime.id] = runtime
+      -- The stream can already have advanced past the start acknowledgement.
+      if runtime.state.status ~= "starting" or not model.records.runtime[runtime.id] then model.records.runtime[runtime.id] = runtime end
       if model.pending_run then model.pending_run.runtime = runtime.id end
     end
     return resume_run(model)
@@ -684,10 +685,33 @@ function handlers.dismissed_decision(model)
   return { Cmd.notify("Runtime not started") }
 end
 
+--- Finish the progress message even when startup ends without a ready kernel.
+---@param model marimo.Model
+---@param msg marimo.Msg
+---@return marimo.Cmd.Progress
+local function finished_starting(model, msg)
+  if model.phase ~= "live" then return Cmd.progress("cancel", "Notebook disconnected") end
+  local kernel = Model.kernel(model)
+  local state = kernel and kernel.state or {}
+  if state.status == "ready" then return Cmd.progress("success", "Kernel ready") end
+  if (msg.type == "got_start_reply" and not msg.result.ok) or (state.status == "ended" and state.outcome.kind == "failed") then
+    return Cmd.progress("failed", "Kernel startup failed")
+  end
+  return Cmd.progress("cancel", "Kernel startup ended")
+end
+
 ---@param model marimo.Model
 ---@param msg marimo.Msg
 ---@return marimo.Cmd[]
-function M.update(model, msg) return handlers[msg.type](model, msg) end
+function M.update(model, msg)
+  local before = Model.starting(model)
+  local cmds = handlers[msg.type](model, msg)
+  local after = Model.starting(model)
+  if after ~= before then
+    table.insert(cmds, 1, after and Cmd.progress("running", after) or finished_starting(model, msg))
+  end
+  return cmds
+end
 
 --- The names of the messages `update` handles, for checking against msg.lua.
 ---@return string[]

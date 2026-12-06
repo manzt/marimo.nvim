@@ -694,7 +694,7 @@ return {
     assert(ok, err)
   end,
 
-  ["a cell waiting for a kernel says so on its top edge, and the status is there for a statusline"] = function()
+  ["kernel startup updates one Neovim progress message and leaves cell headers clear"] = function()
     local program = attach()
     local nb = program.ui
     local function labels()
@@ -702,20 +702,73 @@ return {
       return vim.tbl_map(function(chunk) return chunk[1] end, vim.list_slice((nb:top_edge(span, 60, "Edge")), 2))
     end
     t.eq({ "○ no kernel", "[marimo ○ no kernel]" }, { vim.b[nb.buf].marimo_status, require("marimo").statusline() })
-    local asked
-    client.request = function(_, spec, reply) asked = { spec.op, reply } end
-    program:dispatch(Msg.invoked_run_cell("b", false))
-    asked[2]({ ok = false, status = 409, message = "no runtime", problem = { type = "urn:marimo:problem:no-runtime" } })
-    program:render()
-    t.eq({ "runtime.start", { "waiting for kernel", " ─╮" }, "○ starting" }, { asked[1], labels(), vim.b[nb.buf].marimo_status })
-    local starting = { id = "r1", notebook_id = "n1", created_at = "2026-01-02T00:00:00Z", state = { status = "starting", message = "Preparing the environment" } }
-    program:dispatch(Msg.received_events({ t.event("runtime", starting) }))
-    program:render()
-    t.eq({ { "preparing the environment", " ─╮" }, "[marimo ○ preparing the environment]" }, { labels(), require("marimo").statusline() })
-    keys("j<CR>") -- in a cell's own buffer the status is the notebook's
-    t.eq("[marimo ○ preparing the environment]", require("marimo").statusline())
-    local other = api.nvim_create_buf(false, true)
-    t.eq("", api.nvim_buf_call(other, require("marimo").statusline), "and any other buffer has none")
+    local events = {}
+    local autocmd = api.nvim_create_autocmd("Progress", { pattern = "marimo", callback = function(ev)
+      local data = ev.data
+      events[#events + 1] = { data.id, data.status, data.text[1], data.title }
+    end })
+    local ok, err = pcall(function()
+      local asked
+      client.request = function(_, spec, reply) asked = { spec.op, reply } end
+      program:dispatch(Msg.invoked_run_cell("b", false))
+      asked[2]({ ok = false, status = 409, message = "no runtime", problem = { type = "urn:marimo:problem:no-runtime" } })
+      local start_reply = asked[2]
+      program:render()
+      t.eq({ "runtime.start", {}, "○ starting kernel" }, { asked[1], labels(), vim.b[nb.buf].marimo_status })
+      local function runtime(state) return { id = "r1", state = state } end
+      local starting = Msg.received_events({ t.event("runtime", runtime({ status = "starting", message = "Preparing the environment" })) })
+      program:dispatch(starting)
+      program:dispatch(starting)
+      program:render()
+      t.eq({ {}, "[marimo ○ preparing the environment]" }, { labels(), require("marimo").statusline() })
+      keys("j<CR>")
+      t.eq("[marimo ○ preparing the environment]", require("marimo").statusline())
+      keys("<Esc>")
+      local other = api.nvim_create_buf(false, true)
+      t.eq("", api.nvim_buf_call(other, require("marimo").statusline))
+      program:dispatch(Msg.received_events({ t.event("runtime", runtime({ status = "ready" })) }))
+      start_reply({ ok = true, data = runtime({ status = "starting" }) })
+      t.eq("runtime.run", asked[1])
+      local id = events[1][1]
+      t.eq({
+        { id, "running", "Starting kernel", "demo.py" },
+        { id, "running", "Preparing the environment", "demo.py" },
+        { id, "success", "Kernel ready", "demo.py" },
+      }, events)
+      program:dispatch(starting)
+      local next_id = events[4][1]
+      assert(next_id ~= id, "each startup gets a new progress ID")
+      nb:close()
+      assert(vim.wait(500, function() return events[5] ~= nil end))
+      t.eq({ next_id, "cancel", "Notebook detached", "demo.py" }, events[5])
+    end)
+    api.nvim_del_autocmd(autocmd)
+    assert(ok, err)
+  end,
+
+  ["Fidget follows kernel startup when installed"] = function()
+    local program = attach()
+    local module = "fidget.progress.handle"
+    local original, reports = package.loaded[module], {}
+    package.loaded[module] = { create = function(opts)
+      reports[#reports + 1] = opts
+      return { report = function(_, change) reports[#reports + 1] = change end }
+    end }
+    local ok, err = pcall(function()
+      local function runtime(state)
+        program:dispatch(Msg.received_events({ t.event("runtime", { id = "r1", state = state }) }))
+      end
+      runtime({ status = "starting" })
+      runtime({ status = "starting", message = "Installing packages" })
+      runtime({ status = "ready" })
+      t.eq({
+        { title = "demo.py", message = "Starting kernel", lsp_client = { name = "marimo" } },
+        { message = "Installing packages", done = false },
+        { message = "Kernel ready", done = true },
+      }, reports)
+    end)
+    package.loaded[module] = original
+    assert(ok, err)
   end,
 
   ["marimo diagnostics follow the visible cell buffer and keep a preview on the notebook"] = function()

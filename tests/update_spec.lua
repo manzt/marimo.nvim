@@ -137,32 +137,31 @@ return {
   ["a run starts a runtime when there is none, then runs"] = function()
     local model = t.live()
     local run = update(model, Msg.invoked_run_cell("a", false))[1]
-    local start = update(model, run.reply(problem("no-runtime")))[1]
+    local start = t.of(update(model, run.reply(problem("no-runtime"))), "request")[1]
     t.eq("runtime.start", start.op)
     t.eq({}, update(model, start.reply(ok({ id = "r1", state = { status = "starting" } }))), "waits while starting")
-    local cmds = update(model, Msg.received_events({ t.event("runtime", { id = "r1", state = { status = "ready" } }) }))
-    t.eq("runtime.run", cmds[1].op)
+    local submit = t.of(update(model, Msg.received_events({ t.event("runtime", { id = "r1", state = { status = "ready" } }) })), "request")[1]
+    t.eq("runtime.run", submit.op)
     t.eq(nil, model.pending_run)
     -- A second refusal is reported, not retried forever.
-    t.eq("notify", update(model, cmds[1].reply(problem("no-runtime")))[1].type)
+    t.eq("notify", update(model, submit.reply(problem("no-runtime")))[1].type)
   end,
 
-  ["a cell asked to run says why it has not started, and the notebook's status follows its kernel"] = function()
+  ["the gutter marks cells waiting to run and the notebook's status follows its kernel"] = function()
     local model = t.live()
     local function seen() local frame = view(model) return { frame.status, frame.cells.a.waiting, frame.cells.a.sign and frame.cells.a.sign[1], frame.cells.b.waiting } end
     t.eq({ "○ no kernel", nil, "○" }, seen())
     local run = update(model, Msg.invoked_run_cell("a", false))[1]
-    local start = update(model, run.reply(problem("no-runtime")))[1]
-    t.eq({ "○ starting", "waiting for kernel", "…" }, seen(), "before the host has said a kernel is on its way")
+    local start = t.of(update(model, run.reply(problem("no-runtime"))), "request")[1]
+    t.eq({ "○ starting kernel", true, "…" }, seen(), "before the host has said a kernel is on its way")
     local function runtime(state) return { id = "r1", notebook_id = "n1", created_at = "2026-01-02T00:00:00Z", state = state } end
     update(model, start.reply(ok(runtime({ status = "starting" }))))
-    t.eq({ "○ starting", "waiting for kernel", "…" }, seen())
-    -- The host says what the kernel is doing as it starts, and that is shown in its place.
+    t.eq({ "○ starting kernel", true, "…" }, seen())
     update(model, Msg.received_events({ t.event("runtime", runtime({ status = "starting", message = "Preparing the environment" })) }))
-    t.eq({ "○ preparing the environment", "preparing the environment", "…" }, seen())
+    t.eq({ "○ preparing the environment", true, "…" }, seen())
     update(model, Msg.received_events({ t.event("runtime", runtime({ status = "starting", message = "Starting the kernel" })) }))
-    t.eq({ "○ starting the kernel", "starting the kernel", "…" }, seen())
-    local submit = update(model, Msg.received_events({ t.event("runtime", runtime({ status = "ready" })) }))[1]
+    t.eq({ "○ starting the kernel", true, "…" }, seen())
+    local submit = t.of(update(model, Msg.received_events({ t.event("runtime", runtime({ status = "ready" })) })), "request")[1]
     t.eq({ "● ready" }, { seen()[1], seen()[2] }, "the run has gone to the host")
     update(model, submit.reply(ok({ id = "run1", state = { status = "queued" }, origin = { kind = "cells", cell_ids = { "a" } } })))
     t.eq({ "… running 1 cell", nil, "…" }, seen())
@@ -354,18 +353,19 @@ return {
   ["a runtime that fails to start ends the wait"] = function()
     local model = t.live()
     local run = update(model, Msg.invoked_run_cell("a", false))[1]
-    local start = update(model, run.reply(problem("no-runtime")))[1]
+    local start = t.of(update(model, run.reply(problem("no-runtime"))), "request")[1]
     update(model, start.reply(ok({ id = "r1", state = { status = "starting" } })))
     local ended = { id = "r1", state = { status = "ended", outcome = { kind = "failed", message = "no kernel" } } }
     local cmds = update(model, Msg.received_events({ t.event("runtime", ended) }))
-    t.eq("Runtime did not start: no kernel", cmds[1].text)
+    t.eq("failed", t.of(cmds, "progress")[1].status)
+    t.eq("Runtime did not start: no kernel", t.of(cmds, "notify")[1].text)
     t.eq(nil, model.pending_run)
   end,
 
   ["a host decision is put to the user and its answer reused"] = function()
     local model = t.live()
     local run = update(model, Msg.invoked_run_cell("a", false))[1]
-    local start = update(model, run.reply(problem("no-runtime")))[1]
+    local start = t.of(update(model, run.reply(problem("no-runtime"))), "request")[1]
     local decisions = { { id = "environment", prompt = "Where?", options = { { id = "sandbox", label = "Sandbox" } } } }
     local choose = update(model, start.reply(problem("decision-required", { decisions = decisions })))[1]
     t.eq({ "choose", "environment" }, { choose.type, choose.decision })
