@@ -42,7 +42,7 @@ local function help(buf, intro)
   end)
 end
 
-local leader_keys = { Variables = "v", Diagnostics = "e" }
+local local_leader_keys = { Variables = "v", Diagnostics = "e", Env = "pm" }
 local run_keys = { Run = "<C-CR>", RunNext = "<S-CR>" }
 
 local function bind_rename(nb, buf, current)
@@ -222,7 +222,7 @@ local function common(nb, buf, current)
     local cmd = "Marimo" .. name
     api.nvim_buf_create_user_command(buf, cmd, callback, vim.tbl_extend("force", { desc = desc }, opts or {}))
     local rhs, map_opts = "<Cmd>" .. cmd .. "<CR>", { buffer = buf, desc = "marimo: " .. desc }
-    if leader_keys[name] then vim.keymap.set("n", "<localleader>" .. leader_keys[name], rhs, map_opts) end
+    if local_leader_keys[name] then vim.keymap.set("n", "<localleader>" .. local_leader_keys[name], rhs, map_opts) end
     if run_keys[name] then vim.keymap.set({ "n", "i" }, run_keys[name], rhs, map_opts) end
   end
   --- Run `action` with the current cell, or say there is none.

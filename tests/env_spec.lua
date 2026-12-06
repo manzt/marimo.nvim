@@ -43,6 +43,25 @@ local function heading(env)
 end
 
 return {
+  ["reopening the environment shows the heading before and after the host refresh"] = panel("env-reopen", function(env)
+    local rows = {}
+    for i = 1, 60 do rows[i] = "package" .. i end
+    local snapshot = { backend = "uv", rows = rows, roots = {}, nodes = {}, manifest = "" }
+    env:receive({ snapshot = snapshot })
+    keys("39Gq")
+    environment.open(env.nb)
+    local function check_heading()
+      vim.cmd.redraw()
+      local view = vim.fn.winsaveview()
+      t.eq({ 1, 1, env.header_height }, { view.lnum, view.topline, view.topfill })
+    end
+    check_heading()
+    local refreshed = vim.deepcopy(snapshot)
+    table.insert(refreshed.rows, table.remove(refreshed.rows, 1))
+    env:receive({ snapshot = refreshed })
+    check_heading()
+  end),
+
   ["S to sync follows the editable draft across packages, manifest and review"] = panel("env-staged", function(env)
     local snapshot = {
       rows = { "click", "marimo" }, roots = { "click==1" }, nodes = { ["click==1"] = { "child==2" } },
@@ -271,6 +290,7 @@ return {
 
   ["the panel follows its accepted scratch run on the notebook stream"] = function()
     local client = require("marimo.protocol.client")
+    local local_leader = vim.g.maplocalleader
     local request, stream, notify = client.request, client.stream, vim.notify
     local replies, messages = {}, {}
     client.request = function(_, spec, reply)
@@ -280,6 +300,7 @@ return {
     vim.notify = function(text) messages[#messages + 1] = text end
     local program
     local ok, err = xpcall(function()
+      vim.g.maplocalleader = ","
       local book = vim.deepcopy(t.book)
       table.insert(book.operations, "runtime.execute")
       program = require("marimo.runtime").start(book, { language_servers = false, on_stop = function() end })
@@ -293,9 +314,10 @@ return {
       events(t.event("cell", t.cell("a", "x = 1", 1)), t.event("document", t.document({ "a" }, 1)),
         t.event("runtime", { id = "kernel", state = { status = "ready" } }), t.event("ready"))
       program:render()
+      t.eq("<Cmd>MarimoEnv<CR>", vim.fn.maparg(",pm", "n"))
       keys("<CR>")
       local cell = api.nvim_get_current_win()
-      vim.cmd.MarimoEnv()
+      keys(",pm")
       local env = program.ui.env
       assert(api.nvim_win_get_config(env.win).zindex > api.nvim_win_get_config(cell).zindex)
       local snapshot = { backend = "uv", rows = { "marimo" }, roots = {}, nodes = {}, manifest = "" }
@@ -335,6 +357,7 @@ return {
       t.eq({ "marimo: demo.py · Environment synced" }, messages)
     end, debug.traceback)
     if program then program.ui:close() end
+    vim.g.maplocalleader = local_leader
     client.request, client.stream, vim.notify = request, stream, notify
     assert(ok, err)
   end,
