@@ -367,7 +367,7 @@ end
 --- shown as the host reports it, on the stream the menu follows.
 ---@param menu marimo.ui.Picker
 ---@param row marimo.ui.PickerRow
----@param op "runtime.start"|"runtime.stop"|"runtime.restart"
+---@param op marimo.RuntimeOperation
 ---@param body? table
 local function kernel(menu, row, op, body)
   local book = row.book
@@ -376,7 +376,7 @@ local function kernel(menu, row, op, body)
   client.request(row.host, { op = op, params = { notebook_id = book.id }, body = body, timeout_ms = 120000 }, function(result)
     if not result.ok then
       local choice = result.problem and result.problem.decisions and result.problem.decisions[1]
-      local why = choice and "the host needs a choice first; open the notebook and run a cell" or result.message or "the host refused"
+      local why = choice and "open the notebook and use :MarimoStart to answer the host's prompt" or result.message or "the host refused"
       effects.notify(("%s: %s"):format(book.path, why), "error")
     end
     render(menu)

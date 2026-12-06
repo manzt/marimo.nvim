@@ -42,9 +42,9 @@ local M = {}
 
 ---@class marimo.Cmd.Choose Ask the user to pick an option for a host decision.
 ---@field type "choose"
----@field decision string
 ---@field prompt string
 ---@field options { id: string, label: string }[]
+---@field reply fun(option: string?): marimo.Msg
 
 ---@class marimo.Cmd.Select Move the selection, or the open editor, to a cell.
 ---@field type "select"
@@ -115,12 +115,12 @@ function M.show(title, text) return { type = "show", title = title, text = text 
 ---@return marimo.Cmd.List
 function M.list(title, items) return { type = "list", title = title, items = items } end
 
----@param decision string
 ---@param prompt string
 ---@param options { id: string, label: string }[]
+---@param reply fun(option: string?): marimo.Msg
 ---@return marimo.Cmd.Choose
-function M.choose(decision, prompt, options)
-  return { type = "choose", decision = decision, prompt = prompt, options = options }
+function M.choose(prompt, options, reply)
+  return { type = "choose", prompt = prompt, options = options, reply = reply }
 end
 
 ---@param id string

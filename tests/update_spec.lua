@@ -359,9 +359,52 @@ return {
     local start = t.of(update(model, run.reply(problem("no-runtime"))), "request")[1]
     local decisions = { { id = "environment", prompt = "Where?", options = { { id = "sandbox", label = "Sandbox" } } } }
     local choose = update(model, start.reply(problem("decision-required", { decisions = decisions })))[1]
-    t.eq({ "choose", "environment" }, { choose.type, choose.decision })
-    local again = update(model, Msg.chose_option("environment", "sandbox"))[1]
+    t.eq({ "choose", "Where?", decisions[1].options }, { choose.type, choose.prompt, choose.options })
+    local again = update(model, choose.reply("sandbox"))[1]
     t.eq({ decisions = { environment = "sandbox" } }, again.body)
+  end,
+
+  ["starting a kernel leaves cell execution to the user"] = function()
+    local model = t.live()
+    local start = update(model, Msg.invoked_runtime("runtime.start"))[1]
+    local ready = { id = "r1", state = { status = "ready" } }
+    t.eq({}, update(model, start.reply(ok(ready))))
+    t.eq("● ready", view(model).status)
+    t.eq(nil, model.pending_run)
+
+    local again = update(model, Msg.invoked_runtime("runtime.start"))[1]
+    local ended = { id = "r1", state = { status = "ended", outcome = { kind = "stopped" } } }
+    update(model, Msg.received_events({ t.event("runtime", ended) }))
+    t.eq({}, update(model, again.reply(ok(ready))))
+    t.eq("○ no kernel", view(model).status, "a late reply cannot revive an ended kernel")
+  end,
+
+  ["runtime commands require a live notebook and the host's permission"] = function()
+    for _, op in ipairs({ "runtime.start", "runtime.restart", "runtime.stop" }) do
+      local model = t.live()
+      model.ops[op] = nil
+      t.eq("Host has not granted " .. op, update(model, Msg.invoked_runtime(op))[1].text)
+      update(model, Msg.lost_connection())
+      t.eq("Waiting for the notebook", update(model, Msg.invoked_runtime(op))[1].text)
+    end
+  end,
+
+  ["stop and restart cancel queued work and ignore replies from the previous kernel"] = function()
+    for _, op in ipairs({ "runtime.stop", "runtime.restart" }) do
+      local model = t.live()
+      local run = update(model, Msg.invoked_run_cell("a", false))[1]
+      local other_run = update(model, Msg.invoked_run_cell("b", false))[1]
+      local start = t.of(update(model, run.reply(problem("no-runtime"))), "request")[1]
+      local decisions = { { id = "environment", prompt = "Where?", options = { { id = "sandbox", label = "Sandbox" } } } }
+      local choose = update(model, start.reply(problem("decision-required", { decisions = decisions })))[1]
+      local lifecycle = t.of(update(model, Msg.invoked_runtime(op)), "request")[1]
+      t.eq(op, lifecycle.op)
+      t.eq(nil, model.pending_run)
+      t.eq({}, update(model, other_run.reply(problem("no-runtime"))))
+      t.eq({}, update(model, choose.reply("sandbox")))
+      t.eq({}, update(model, lifecycle.reply(ok({}))))
+      t.eq({}, update(model, Msg.received_events({ t.event("runtime", { id = "r2", state = { status = "ready" } }) })))
+    end
   end,
 
   ["advancing after a run moves the user only from the cell that ran"] = function()

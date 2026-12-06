@@ -134,9 +134,7 @@ function run.choose(program, cmd)
   vim.ui.select(cmd.options, {
     prompt = cmd.prompt,
     format_item = function(option) return option.label end,
-  }, function(option)
-    program:dispatch(option and Msg.chose_option(cmd.decision, option.id) or Msg.dismissed_decision(cmd.decision))
-  end)
+  }, function(option) program:dispatch(cmd.reply(option and option.id)) end)
 end
 
 function run.select(program, cmd)
