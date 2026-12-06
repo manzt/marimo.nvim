@@ -5,6 +5,7 @@
 -- client does not know are ignored, as the protocol requires.
 
 local Model = require("marimo.app.model")
+local executions = require("marimo.app.execution")
 
 local M = {}
 
@@ -21,10 +22,7 @@ local M = {}
 local function retain(model, kind, record)
   local records = model.records
   if kind == "execution" then
-    local state = record.state
-    if not record.cell_id or not records.cell[record.cell_id] or state.status ~= "completed" then return end
-    -- A superseded execution never ran; a newer one is on its way.
-    if state.outcome.kind == "skipped" and state.outcome.reason == "superseded" then return end
+    if not record.cell_id or not records.cell[record.cell_id] or not executions.outcome(record) then return end
     local kept = { execution = record, console = {} }
     for _, output in pairs(records.output) do
       if output.execution_id == record.id then kept.output = output end

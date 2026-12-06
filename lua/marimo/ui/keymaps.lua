@@ -32,10 +32,10 @@ local function help(buf)
       lines[#lines + 1] = ("  :%-20s %s"):format(name, cmd.desc or cmd.definition)
     end
   end
-  require("marimo.effects").show("marimo help", table.concat(lines, "\n"), false)
+  require("marimo.effects").show("marimo help", table.concat(lines, "\n"))
 end
 
-local leader_keys = { Run = "r", Output = "o", Variables = "v", Save = "s", Diagnostics = "e" }
+local leader_keys = { Run = "r", Variables = "v", Diagnostics = "e" }
 local run_keys = { Run = "<C-CR>", RunNext = "<S-CR>" }
 
 --- Commands and keys that work in both the notebook and a cell.
@@ -66,8 +66,6 @@ local function common(nb, buf, current)
   command("RunAll", "Run all enabled cells", function() program:dispatch(Msg.invoked_run_all()) end)
   command("Stale", "List cells that need running", function() program:dispatch(Msg.invoked_stale_list()) end)
   command("Interrupt", "Interrupt execution", function() program:dispatch(Msg.invoked_interrupt()) end)
-  command("Save", "Save the notebook", function() nb:save() end)
-  command("Output", "Show cell output", on_cell(function(id) program:dispatch(Msg.invoked_output(id)) end))
   command("Diagnostics", "Show all diagnostics on this line", function() require("marimo.ui.diagnostics").open_line(nb) end)
   command("Variables", "Show variables", function() program:dispatch(Msg.invoked_variables()) end)
   command("Diff", "Show differences between the draft and host", on_cell(function(id) program:dispatch(Msg.invoked_diff(id)) end))
@@ -102,7 +100,23 @@ function M.notebook(nb)
     return span and span.id
   end
   common(nb, buf, current)
-  local function map(key, action, desc) vim.keymap.set("n", key, action, { buffer = buf, desc = "marimo: " .. desc }) end
+  -- Cell operations use whole cells. Inside output these keys operate on text.
+  local text_keys = { j = true, k = true, V = true, yy = true, dd = true, y = true, d = true }
+  local function map(key, action, desc, mode)
+    if text_keys[key] then
+      local cell_action = action
+      action = function()
+        local row = vim.fn.line(mode == "x" and "v" or ".")
+        local span = nb:at(row)
+        if span and row > span.bottom and row < span.last then
+          local count = vim.v.count > 0 and tostring(vim.v.count) or ""
+          return vim.cmd.normal({ args = { '"' .. vim.v.register .. count .. key }, bang = true })
+        end
+        return cell_action()
+      end
+    end
+    vim.keymap.set(mode or "n", key, action, { buffer = buf, desc = "marimo: " .. desc })
+  end
 
   api.nvim_buf_create_user_command(buf, "MarimoEdit", function() editor.open(nb, current()) end, { desc = "Edit the selected cell" })
   map("<CR>", "<Cmd>MarimoEdit<CR>", "Edit the cell")
@@ -158,10 +172,10 @@ function M.notebook(nb)
     select_cells(delta)
   end, "Select whole cells")
   for key, step in pairs({ j = 1, k = -1 }) do
-    vim.keymap.set("x", key, function()
+    map(key, function()
       if vim.fn.mode() == "V" then return select_cells(step * vim.v.count1) end
       vim.cmd("normal! " .. vim.v.count1 .. key)
-    end, { buffer = buf, desc = "marimo: Extend a linewise selection by cells" })
+    end, "Extend a linewise selection by cells", "x")
   end
 
   --- The ids of `count` cells from the current one down.
@@ -202,15 +216,12 @@ function M.notebook(nb)
   map("[e", function() move(-vim.v.count1) end, "Move the cell up")
   map("u", function() nb:edit_cells(Msg.invoked_undo()) end, "Undo the last change to the cells")
   map("<C-r>", function() nb:edit_cells(Msg.invoked_redo()) end, "Redo it")
-  vim.keymap.set("x", "y", function() edits.yank(nb, selected(), vim.v.register) end, { buffer = buf, desc = "marimo: Yank the selected cells" })
-  vim.keymap.set("x", "d", function() edits.delete(nb, selected(), vim.v.register) end, { buffer = buf, desc = "marimo: Delete the selected cells" })
+  map("y", function() edits.yank(nb, selected(), vim.v.register) end, "Yank the selected cells", "x")
+  map("d", function() edits.delete(nb, selected(), vim.v.register) end, "Delete the selected cells", "x")
 
   local commands = {
     Add = { "a", "Add a cell below", function() edits.add(nb, current(), false) end },
     Duplicate = { "d", "Duplicate the cell", function() edits.duplicate(nb, current()) end },
-    Up = { "k", "Move the cell up", function() move(-1) end },
-    Down = { "j", "Move the cell down", function() move(1) end },
-    Delete = { "x", "Delete the cell", function() edits.delete(nb, counted(1), vim.v.register) end },
   }
   for name, entry in pairs(commands) do
     api.nvim_buf_create_user_command(buf, "Marimo" .. name, entry[3], { desc = entry[2] })

@@ -11,7 +11,6 @@ local Model = require("marimo.app.model")
 local Msg = require("marimo.app.msg")
 local drafts = require("marimo.app.drafts")
 local freshness = require("marimo.app.freshness")
-local media = require("marimo.lib.media")
 local remote = require("marimo.app.remote")
 local sync = require("marimo.app.sync")
 
@@ -575,14 +574,6 @@ end
 function handlers.invoked_undo(model) return step_back(model, "undo") end
 
 function handlers.invoked_redo(model) return step_back(model, "redo") end
-
-function handlers.invoked_output(model, msg)
-  local result = freshness.index(model.records, model.retained)[msg.id]
-  if not result then return { Cmd.notify("Select a cell") } end
-  local status = freshness.run_reason(result, Model.edits(model, msg.id)) or result.state
-  local body, markdown = media.transcript(result.outputs, result.failure and result.failure.traceback)
-  return { Cmd.show("Out · " .. status, body, markdown) }
-end
 
 function handlers.invoked_variables(model)
   local lines = {}

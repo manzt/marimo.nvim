@@ -1,6 +1,7 @@
 -- Publish marimo and language server diagnostics through vim.diagnostic.
 --
--- Each diagnostic has one location in a workspace picker. When a window in
+-- Execution failures belong to notebook headers, beside their output.
+-- Each source diagnostic has one location in a workspace picker. When a window in
 -- the current tab shows the cell buffer, that buffer owns the diagnostic.
 -- The notebook still draws a preview at the corresponding source line. For
 -- all other cells, the notebook buffer owns the diagnostic.
@@ -11,6 +12,8 @@ local M = {}
 
 M.ns = api.nvim_create_namespace("marimo")
 local preview_ns = api.nvim_create_namespace("marimo.cell-preview")
+local execution_ns = api.nvim_create_namespace("marimo.execution")
+vim.diagnostic.config({ virtual_text = false, virtual_lines = false, underline = false }, execution_ns)
 
 --- Return the notebook diagnostic namespace for a language server.
 ---@param server string
@@ -32,7 +35,10 @@ function M.open_line(nb)
   local row = api.nvim_win_get_cursor(0)[1]
   if buf == nb.buf then
     local span = nb:at(row)
-    if not span then return end
+    if not span or row >= span.bottom then return end
+    if row == span.header and #vim.diagnostic.get(buf, { namespace = execution_ns, lnum = row - 1 }) > 0 then
+      return vim.diagnostic.open_float({ bufnr = buf, pos = row - 1, scope = "line" })
+    end
     row = math.max(span.first, row)
     local cell = nb.editors[span.id]
     if cell and vim.fn.bufwinid(cell.buf) ~= -1 then
@@ -52,26 +58,24 @@ function M.draw(nb, frame)
   local current = { [preview_ns] = { [nb.buf] = {} } }
   ---@param ns integer
   ---@param buf integer
-  ---@param diagnostics marimo.Diagnostic[]
+  ---@param item marimo.Diagnostic
   ---@param row_offset integer Number of buffer lines before the cell's source.
-  local function add(ns, buf, diagnostics, row_offset)
+  local function add(ns, buf, item, row_offset)
     current[ns] = current[ns] or {}
     local list = current[ns][buf] or {}
     current[ns][buf] = list
-    for _, item in ipairs(diagnostics) do
-      list[#list + 1] = {
-        bufnr = buf,
-        namespace = ns,
-        lnum = item.lnum + row_offset,
-        col = item.col,
-        end_lnum = item.end_lnum + row_offset,
-        end_col = item.end_col,
-        severity = severities[item.severity] or vim.diagnostic.severity.ERROR,
-        message = item.message,
-        source = item.source,
-        code = item.code,
-      }
-    end
+    list[#list + 1] = {
+      bufnr = buf,
+      namespace = ns,
+      lnum = item.lnum + row_offset,
+      col = item.col,
+      end_lnum = item.end_lnum + row_offset,
+      end_col = item.end_col,
+      severity = severities[item.severity] or vim.diagnostic.severity.ERROR,
+      message = item.message,
+      source = item.source,
+      code = item.code,
+    }
   end
   for _, span in ipairs(frame.spans) do
     local view, row_offset = frame.cells[span.id], span.first - 1
@@ -80,11 +84,19 @@ function M.draw(nb, frame)
     if cell and nb.served and api.nvim_buf_is_valid(cell.buf) then
       nb.served.book:set_diagnostics_enabled(cell.buf, visible)
     end
-    if visible then add(M.ns, cell.buf, view.diagnostics, 0) end
-    add(visible and preview_ns or M.ns, nb.buf, view.diagnostics, row_offset)
+    for _, item in ipairs(view.diagnostics) do
+      if item.target == "header" then
+        add(execution_ns, nb.buf, item, span.header - 1)
+      else
+        if visible then add(M.ns, cell.buf, item, 0) end
+        add(visible and preview_ns or M.ns, nb.buf, item, row_offset)
+      end
+    end
     for server, diagnostics in pairs(view.served) do
       -- Code actions use the original report in the cell's LSP namespace.
-      add(visible and preview_ns or M.server_ns(server), nb.buf, diagnostics, row_offset)
+      for _, item in ipairs(diagnostics) do
+        add(visible and preview_ns or M.server_ns(server), nb.buf, item, row_offset)
+      end
     end
   end
   for ns, buffers in pairs(current) do

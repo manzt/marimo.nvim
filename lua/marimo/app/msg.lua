@@ -311,14 +311,6 @@ function M.invoked_undo() return { type = "invoked_undo" } end
 ---@return marimo.Msg.InvokedRedo
 function M.invoked_redo() return { type = "invoked_redo" } end
 
----@class marimo.Msg.InvokedOutput
----@field type "invoked_output"
----@field id string
-
----@param id string
----@return marimo.Msg.InvokedOutput
-function M.invoked_output(id) return { type = "invoked_output", id = id } end
-
 ---@class marimo.Msg.InvokedVariables
 ---@field type "invoked_variables"
 
@@ -429,7 +421,6 @@ function M.dismissed_decision(decision) return { type = "dismissed_decision", de
 ---| marimo.Msg.InvokedDeleteCells
 ---| marimo.Msg.InvokedUndo
 ---| marimo.Msg.InvokedRedo
----| marimo.Msg.InvokedOutput
 ---| marimo.Msg.InvokedVariables
 ---| marimo.Msg.InvokedDiff
 ---| marimo.Msg.InvokedReload

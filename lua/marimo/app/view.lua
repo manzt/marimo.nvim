@@ -1,22 +1,15 @@
 -- What the notebook should look like, as data.
 --
--- `view` derives a Frame from the model. `ui/` compares each Frame with the
+-- `view` derives the notebook from the model. `ui/` compares each view with the
 -- last one and changes only what differs, so nothing here touches a buffer.
 
 local Model = require("marimo.app.model")
+local execution = require("marimo.app.execution")
 local freshness = require("marimo.app.freshness")
 local text = require("marimo.lib.text")
 local uri = require("marimo.lib.uri")
 
 local M = {}
-
----@class marimo.Span Where one cell sits in the notebook buffer. Rows are 1-based.
----@field id string
----@field header integer The row of the frame's top edge.
----@field first integer The first source row.
----@field bottom integer The row of the frame's bottom edge; output hangs below it.
----@field last integer The blank row that separates this cell from the next.
----@field lines string[] The cell's source.
 
 ---@class marimo.Diagnostic Something the host or a language server found wrong with a cell, placed in the cell's own source. Rows and byte columns from zero.
 ---@field lnum integer
@@ -27,23 +20,23 @@ local M = {}
 ---@field message string
 ---@field source string
 ---@field code? string|integer
+---@field target? "header" Source locations are relative to the cell; a header belongs to the notebook.
 
 ---@class marimo.CellView
+---@field lines string[] Cell source.
 ---@field sign? { [1]: string, [2]: string } Gutter text and highlight.
----@field needs_run boolean The cell should run again; its frame shows it, as the cell's border does in marimo's editor.
+---@field accent? "error"|"stale" The border accent for the displayed result.
 ---@field settling boolean That is news: the source or inputs changed, and a run may be about to replace the result.
 ---@field changed? table<integer, true> Set when another client changed the cell: the source lines that are new, by one-based number.
----@field outputs marimo.protocol.Media[] Console, final value, and error in display order.
+---@field outputs marimo.OutputPart[] Console, final value, and error in display order.
 ---@field editable boolean The cell can be opened for editing.
 ---@field input? marimo.protocol.Input A prompt the running code is waiting on.
----@field diagnostics marimo.Diagnostic[] Findings from the host's analysis and the cell's execution.
+---@field diagnostics marimo.Diagnostic[] Source findings and cell header diagnostics.
 ---@field served table<string, marimo.Diagnostic[]> What each language server finds wrong with it, by server.
 ---@field waiting? string Why the cell has not started, when it was asked to run and the host has not taken the run yet.
 
----@class marimo.Frame
----@field lines string[]
----@field spans marimo.Span[]
----@field by_id table<string, marimo.Span>
+---@class marimo.NotebookView
+---@field order string[]
 ---@field cells table<string, marimo.CellView>
 ---@field can_run boolean
 ---@field modified boolean
@@ -57,7 +50,6 @@ local signs = {
   ["not run"] = { "○", "Comment" },
   queued = { "…", "DiagnosticInfo" },
   running = { "…", "DiagnosticInfo" },
-  failed = { "!", "DiagnosticError" },
   conflict = { "!", "DiagnosticError" },
   interrupted = { "!", "DiagnosticWarn" },
 }
@@ -124,9 +116,9 @@ end
 ---@param id string
 ---@param source string[]
 ---@param numbers table<string, integer> Each cell's place in the notebook.
----@param result marimo.CellResult
+---@param failure? marimo.protocol.Error
 ---@return marimo.Diagnostic[]
-local function diagnose(model, id, source, numbers, result)
+local function diagnose(model, id, source, numbers, failure)
   local found = model.analysis and model.analysis.cells[id]
   local out = {}
   --- The host writes a cell's id into what it says of a cell a finding
@@ -143,7 +135,8 @@ local function diagnose(model, id, source, numbers, result)
   ---@param message string
   ---@param range? marimo.protocol.Range
   ---@param edits? marimo.Hunk[]
-  local function add(item, message, range, edits)
+  ---@return marimo.Diagnostic
+  local function diagnostic(item, message, range, edits)
     local lnum, col, end_lnum, end_col = 0, 0, 0, 0 -- a finding about the whole cell sits at its start
     if range then
       lnum, col = locate(source, range.start, nil, edits)
@@ -159,7 +152,7 @@ local function diagnose(model, id, source, numbers, result)
         lines[#lines + 1] = ("%s: %s"):format(who, readable(other.message))
       end
     end
-    out[#out + 1] = {
+    return {
       lnum = lnum,
       col = col,
       end_lnum = end_lnum,
@@ -170,16 +163,19 @@ local function diagnose(model, id, source, numbers, result)
       code = item.kind,
     }
   end
-  local failure = result.failure
   local before = model.analyzed_source[id]
   local edits = before and before ~= table.concat(source, "\n") and text.hunks(text.lines(before), source) or nil
   for _, item in ipairs(found and found.diagnostics or {}) do
     -- Without the analyzed revision, the message still belongs to this cell.
-    add(item, item.message, before and item.range, edits)
+    out[#out + 1] = diagnostic(item, item.message, before and item.range, edits)
     -- A graph error can also end an execution. Analysis has the definition ranges.
     if failure and item.kind == failure.kind and item.source == (failure.source or "marimo") and item.message == failure.message then failure = nil end
   end
-  if failure then add(failure, result.error or failure.message, failure.range) end
+  if failure then
+    local item = diagnostic(failure, execution.message(failure))
+    item.target = "header"
+    out[#out + 1] = item
+  end
   return out
 end
 
@@ -276,22 +272,19 @@ local function status(model, results)
 end
 
 ---@param model marimo.Model
----@return marimo.Frame?
+---@return marimo.NotebookView?
 function M.view(model)
   local doc = model.doc
   if not doc then return nil end
   local results = freshness.index(model.records, model.retained)
   local frame = {
-    lines = {},
-    spans = {},
-    by_id = {},
+    order = doc.order,
     cells = {},
     drafts = {},
     can_run = model.ops["runtime.run"] == true,
     status = status(model, results),
     modified = Model.has_drafts(model) or (model.sync.unsaved and doc.etag ~= doc.saved_etag),
   }
-  local lines = frame.lines
   local can_edit = model.phase == "live" and model.ops["notebook.edit"] == true
   -- The cells of a run that waits for a kernel: asked to run, and not yet with the host.
   local waiting = {} ---@type table<string, true>
@@ -308,15 +301,6 @@ function M.view(model)
     local cell, draft = model.records.cell[id], model.drafts[id]
     if not cell then return nil end -- the snapshot is still arriving
     local source = text.lines(draft and draft.text or cell.code or "")
-    local span = { id = id, header = #lines + 1, first = #lines + 2, lines = source }
-    lines[#lines + 1] = ""
-    vim.list_extend(lines, source)
-    span.bottom = #lines + 1
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = "" -- a gap before the next frame, and the anchor for an image
-    span.last = #lines
-    frame.spans[#frame.spans + 1], frame.by_id[id] = span, span
-
     local result = results[id]
     local reason = freshness.run_reason(result, Model.edits(model, id))
     local state = result.state
@@ -327,21 +311,23 @@ function M.view(model)
     elseif reason then
       state = stale_reasons[reason] and "stale" or reason
     end
+    local failure = result.display.failure
+    local needs_run = reason ~= nil and not (cell.config.disabled and reason == "inputs changed")
+    local accent = failure and "error" or needs_run and "stale" or nil
     frame.cells[id] = {
-      sign = waiting[id] and state ~= "conflict" and signs.queued or signs[state],
+      lines = source,
+      sign = not failure and (waiting[id] and state ~= "conflict" and signs.queued or signs[state]) or nil,
       waiting = waiting[id] and (progress(model) or "waiting for kernel"):lower() or nil,
-      diagnostics = diagnose(model, id, source, numbers, result),
+      diagnostics = diagnose(model, id, source, numbers, failure),
+      accent = accent,
       served = served(model, id, source),
-      -- A disabled cell does not run when its inputs change.
-      needs_run = reason ~= nil and not (cell.config.disabled and reason == "inputs changed"),
       settling = state == "stale" and reason ~= "previous runtime",
       changed = model.changed[id] and text.added(text.lines(model.changed[id]), source) or nil,
-      outputs = result.outputs,
+      outputs = result.display.parts,
       editable = can_edit and cell.code ~= nil,
       input = result.input,
     }
   end
-  lines[#lines + 1] = "" -- a cursor stop below all output
   frame.document = document(model)
   frame.python = Model.python(model)
   for id, draft in pairs(model.drafts) do

@@ -152,7 +152,7 @@ return {
 
     -- Scrolled so the frame's bottom edge is off the top and 5 output rows remain.
     api.nvim_win_set_cursor(win, { span.last, 0 })
-    vim.fn.winrestview({ topline = span.last, topfill = 5 })
+    vim.fn.winrestview({ topline = span.last - 5 })
     draw()
     local info = vim.fn.getwininfo(win)[1]
     t.eq({ info.winrow, 5 }, { log[1][3].row, log[1][3].rows })
@@ -212,12 +212,12 @@ return {
 
       local gap = nb.frame.by_id.a.last
       api.nvim_win_set_cursor(nb:window(), { gap, 0 })
-      vim.fn.winrestview({ topline = gap, topfill = height + 2 })
+      vim.fn.winrestview({ topline = gap - height - 2 })
       vim.cmd.redraw()
       images.sync(nb)
       t.eq({ height - 1, 1, 0, height }, { placements[first].skip, placements[first].rows, placements[second].skip, placements[second].rows })
 
-      vim.fn.winrestview({ topline = gap, topfill = height })
+      vim.fn.winrestview({ topline = gap - height })
       vim.cmd.redraw()
       images.sync(nb)
       t.eq(nil, placements[first])
@@ -295,8 +295,8 @@ return {
     local nb = program.ui
     program:dispatch(Msg.received_events(t.result("a", "x = 1", { mimetype = "image/png", data = t.png(640, 480) })))
     program:render()
-    local marks = api.nvim_buf_get_extmarks(nb.buf, api.nvim_get_namespaces()["marimo-view"], { nb.frame.by_id.a.bottom - 1, 0 }, { nb.frame.by_id.a.bottom - 1, -1 }, { details = true })
-    t.eq({ { { "  ‹image›  :MarimoOpen", "Comment" } } }, marks[1][4].virt_lines)
+    local bottom = nb.frame.by_id.a.bottom
+    t.eq({ "  ‹image›  :MarimoOpen" }, api.nvim_buf_get_lines(nb.buf, bottom, bottom + 1, false))
   end,
 
   ["a notebook can be attached again after its buffer was wiped as the only buffer"] = function()
@@ -466,25 +466,80 @@ return {
     t.eq({ true, {}, {} }, { api.nvim_buf_is_valid(cell), shown(cell), shown(nb.buf) })
   end,
 
-  ["a failed run publishes a diagnostic until the next successful run"] = function()
+  ["a failed run has a jumpable header and shows its traceback in the output"] = function()
     local program = attach()
-    local events = t.result("a", "x = 1", { mimetype = "text/plain", data = "" })
+    local nb = program.ui
+    local events = t.result("b", "y = x + 1\nz = y * 2\ny", { mimetype = "text/plain", data = "" })
     local succeeded = vim.deepcopy(events[2])
-    local range = { start = { line = 0, character = 4 }, ["end"] = { line = 0, character = 5 } }
+    local range = { start = { line = 1, character = 4 }, ["end"] = { line = 1, character = 5 } }
     local failure = { kind = "exception", name = "ValueError", message = "bad value", severity = "error", source = "marimo", range = range }
-    failure.traceback = { mimetype = "text/plain", data = "Traceback (most recent call last):\n  File demo.py, line 1" }
+    local trace = "Traceback (most recent call last):\n  File demo.py, line 2\nValueError: bad value"
+    failure.traceback = { mimetype = "text/plain", data = trace }
     events[2].data.execution.state.outcome = { kind = "failed", error = failure }
     program:dispatch(Msg.received_events(events))
     program:render()
-    local list = vim.diagnostic.get(program.ui.buf)
+    local list = vim.diagnostic.get(nb.buf)
     t.eq(1, #list)
-    t.eq({ "ValueError: bad value", 1, 4, 5 }, { list[1].message, list[1].lnum, list[1].col, list[1].end_col })
-    local output = require("marimo.app.update").update(program.model, Msg.invoked_output("a"))[1]
-    assert(output.text:find(failure.traceback.data, 1, true), output.text)
+    local header = nb.frame.by_id.b.header
+    t.eq({ "ValueError: bad value", header - 1, vim.diagnostic.severity.ERROR }, { list[1].message, list[1].lnum, list[1].severity })
+    local display = vim.diagnostic.config(nil, list[1].namespace)
+    t.eq({ false, false }, { display.virtual_text, display.virtual_lines })
+    t.eq("MarimoCellBorderError", nb:edge("b"))
+    keys("]d")
+    program:render()
+    t.eq({ header, "MarimoCellBorderErrorSelected" }, { api.nvim_win_get_cursor(0)[1], nb:edge("b") })
+    local rows = nb.frame.by_id.b.output.rows
+    t.eq("Traceback (most recent call last):", rows[1][2][1])
+    t.eq({ "ValueError", "DiagnosticError" }, rows[#rows][2])
+    t.eq(": bad value", rows[#rows][3][1])
+    keys("<CR>")
+    program:render()
+    t.eq({}, vim.diagnostic.get(api.nvim_get_current_buf()))
+    t.eq(1, #vim.diagnostic.get(nb.buf))
+    keys("<Esc>")
 
+    -- A host can stream the same highlighted traceback before it reports the outcome.
+    local html = '<span class="codehilite"><div class="highlight"><pre><span></span><span class="gt">Traceback (most recent call last):</span>\n'
+      .. '  File <span class="nb">demo.py</span>, line <span class="m">2</span>\n<span class="gr">ValueError</span>: bad value\n</pre></div>\n</span>'
+    failure.traceback = { mimetype = "text/html", data = html }
+    program:dispatch(Msg.received_events({ events[2], t.event("console", {
+      id = "trace", execution_id = "e-b", seq = 1,
+      content = { kind = "media", media = { mimetype = "application/vnd.marimo+traceback", data = html } },
+    }) }))
+    program:render()
+    local span = nb.frame.by_id.b
+    t.eq({ "  Traceback (most recent call last):", "    File demo.py, line 2", "  ValueError: bad value" },
+      api.nvim_buf_get_lines(nb.buf, span.bottom, span.last - 1, false))
+    local marks = api.nvim_buf_get_extmarks(nb.buf, api.nvim_get_namespaces()["marimo-view"], 0, -1, { details = true })
+    assert(vim.iter(marks):any(function(mark) return mark[2] == span.bottom + 2 and mark[4].hl_group == "DiagnosticError" end))
+
+    program:dispatch(Msg.received_events({ t.event("cell", t.cell("b", "y = 2", 2)) }))
+    program:render()
+    t.eq("MarimoCellBorderErrorSelected", nb:edge("b"))
+    succeeded.data.execution.code_fingerprint = "fp:y = 2"
     program:dispatch(Msg.received_events({ succeeded }))
     program:render()
-    t.eq({}, vim.diagnostic.get(program.ui.buf))
+    t.eq({}, vim.diagnostic.get(nb.buf))
+    t.eq("MarimoCellBorderSelected", nb:edge("b"))
+  end,
+
+  ["the complete traceback can be searched and yanked in the notebook"] = function()
+    local program = attach()
+    local frames = ('  File "notebook.py", line 5, in run\n    normalize(values)\n'):rep(400)
+    local trace = '<pre><span class="gt">Traceback</span>\n' .. frames .. '<span class="gr">ValueError</span>: bad value</pre>'
+    local events = t.result("a", "x = 1", { mimetype = "text/markdown", data = "**Running**" })
+    events[2].data.execution.state.outcome = { kind = "failed", error = { name = "ValueError", message = "bad value", severity = "error", traceback = { mimetype = "text/html", data = trace } } }
+    program:dispatch(Msg.received_events(events))
+    program:render()
+    local nb = program.ui
+    local span = nb.frame.by_id.a
+    t.eq(803, span.last - span.bottom - 1)
+    t.eq(span.last - 1, vim.fn.search("ValueError: bad value", "W"))
+    keys('"ayy')
+    t.eq("  ValueError: bad value\n", vim.fn.getreg("a"))
+    keys('Vk"ay')
+    t.eq({ "      normalize(values)", "  ValueError: bad value" }, vim.fn.getreg("a", 1, true))
+    t.eq(span.header, vim.diagnostic.get(nb.buf)[1].lnum + 1)
   end,
 
   ["line diagnostics in the overview include every message owned by a visible cell"] = function()
@@ -578,7 +633,7 @@ return {
     keys("gg")
     keys("2]e")
     t.eq({ "b", "c", "a" }, vim.list_slice(host.order, 1, 3))
-    vim.cmd.MarimoUp()
+    keys("[e")
     t.eq({ "b", "a", "c" }, vim.list_slice(host.order, 1, 3))
     vim.fn.setreg('"', "import os\nos.getcwd()")
     keys("p")

@@ -46,8 +46,8 @@ return {
     local model = t.live()
     t.eq("live", model.phase)
     local frame = view(model)
-    t.eq({ "a", "b" }, vim.tbl_map(function(span) return span.id end, frame.spans))
-    t.eq({ "", "x = 1", "", "", "", "y = x + 1", "y", "", "", "" }, frame.lines)
+    t.eq({ "a", "b" }, frame.order)
+    t.eq({ "y = x + 1", "y" }, frame.cells.b.lines)
   end,
 
   ["the view does not change the model"] = function()
@@ -70,11 +70,11 @@ return {
       { name = "execution.removed", data = { id = "e-a" } },
       t.event("execution", { id = "e2", cell_id = "a", runtime_id = "r1", code_fingerprint = "fp:x = 1", created_at = "2", state = { status = "running" } }),
     }))
-    t.eq({ { old }, "…" }, { shown().outputs, shown().sign[1] }, "the old picture stays, marked as running")
+    t.eq({ { { kind = "media", media = old } }, "…" }, { shown().outputs, shown().sign[1] }, "the old picture stays, marked as running")
 
     -- The new execution shows something, and that takes over at once.
     update(model, Msg.received_events({ t.event("output", { id = "o2", execution_id = "e2", media = new }) }))
-    t.eq({ new }, shown().outputs)
+    t.eq({ { kind = "media", media = new } }, shown().outputs)
 
     -- A later run that shows nothing ends with nothing shown.
     update(model, Msg.received_events({
@@ -96,10 +96,8 @@ return {
     events[#events + 1] = t.event("console", { id = "caption", execution_id = "e-a", seq = 1, content = { kind = "text", stream = "stdout", text = "between\n" } })
     events[#events + 1] = t.event("console", { id = "plot", execution_id = "e-a", seq = 0, content = { kind = "media", media = plot } })
     update(model, Msg.received_events(events))
-    t.eq({ plot, { mimetype = "text/plain", data = "between" }, custom, final }, view(model).cells.a.outputs)
-    local out = update(model, Msg.invoked_output("a"))[1]
-    t.eq(true, out.markdown)
-    t.eq("    ‹image/png›\n\n    between\n\n    ‹application/x-example›\n\n**Done**", out.text)
+    local parts = vim.tbl_map(function(item) return { kind = "media", media = item } end, { plot, { mimetype = "text/plain", data = "between\n" }, custom, final })
+    t.eq(parts, view(model).cells.a.outputs)
   end,
 
   ["a pause sends the edited cell against the version it was based on"] = function()
@@ -486,11 +484,11 @@ return {
     local model = t.live()
     update(model, Msg.received_events({ t.event("cell", t.cell("new", "", 1)), t.event("document", t.document({ "a", "b", "new" }, 2)) }))
     local function shown() return view(model).cells.new end
-    t.eq({ false, nil }, { shown().needs_run, shown().sign }, "empty: nothing to run")
+    t.eq({ nil, nil }, { shown().accent, shown().sign }, "empty: nothing to run")
     update(model, Msg.opened_editor("new"))
     update(model, Msg.changed_draft("new", "z = 1"))
     local typed = shown()
-    t.eq({ true, false, "○" }, { typed.needs_run, typed.settling, typed.sign[1] })
+    t.eq({ "stale", false, "○" }, { typed.accent, typed.settling, typed.sign[1] })
     local request = update(model, Msg.paused_editing())[1]
     update(model, request.reply(ok({ document = t.document({ "a", "b", "new" }, 3, false), cells = { new = { etag = "new-2", version = 2, code_fingerprint = "fp" } } })))
     t.eq(false, Model.dirty(model, "new"))

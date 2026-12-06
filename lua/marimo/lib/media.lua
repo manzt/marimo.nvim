@@ -41,27 +41,10 @@ function M.project(media)
   elseif mime == "text/plain" then
     shown.text = data
   elseif vim.startswith(mime, "text/") or mime == "application/json" then
-    shown.text = data:sub(1, html.limit)
+    shown.text = data
   end
   cache[media] = shown
   return shown
-end
-
---- Format the ordered outputs for :MarimoOutput. A traceback uses plain text.
----@param outputs marimo.protocol.Media[]
----@param traceback? marimo.protocol.Media
----@return string body, boolean markdown
-function M.transcript(outputs, traceback)
-  local parts = vim.tbl_map(M.project, outputs)
-  local markdown = not traceback and vim.iter(parts):any(function(part) return part.markdown ~= nil end)
-  local lines = vim.tbl_map(function(part)
-    -- Indentation keeps console text and errors literal beside Markdown.
-    if markdown then return part.markdown or ("    " .. part.text:gsub("\n", "\n    ")) end
-    return part.text
-  end, parts)
-  local body = table.concat(lines, markdown and "\n\n" or "\n")
-  if traceback then body = body .. "\n\n" .. M.project(traceback).text end
-  return body:find("%S") and body or "No displayed output", markdown
 end
 
 return M

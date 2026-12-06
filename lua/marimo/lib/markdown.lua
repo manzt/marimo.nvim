@@ -1,8 +1,6 @@
 -- Markdown as highlighted, word-wrapped rows.
 --
--- Output is drawn in virtual lines, which get no syntax highlighting and wrap
--- mid-word. So this reads the Markdown syntax tree, emits highlight chunks,
--- and wraps them at the notebook's width itself.
+-- The notebook draws these chunks at the available text width.
 
 local M = {}
 
@@ -72,8 +70,6 @@ local function highlight(source, lang, chunks, base)
   visit(parser:parse()[1]:root(), base)
 end
 
-M.max_rows = 32
-
 --- Rows of highlight chunks, wrapped at `width` display cells.
 ---@param source string
 ---@param width integer
@@ -95,16 +91,10 @@ function M.rows(source, width)
     end
     used = used + size
   end
-  local function full()
-    if #rows < M.max_rows then return false end
-    rows[#rows + 1] = { { "…  :MarimoOutput", "Comment" } }
-    return true
-  end
   for _, chunk in ipairs(chunks) do
     local text, hl = chunk[1], chunk[2]
     local pos = 1
     while pos <= #text do
-      if full() then return rows end
       local char = text:sub(pos, pos)
       if char == "\n" then
         newline()
@@ -130,7 +120,6 @@ function M.rows(source, width)
             local cells = vim.fn.strdisplaywidth(piece)
             if used > 0 and used + cells > width then newline() end
             append(piece, hl, cells)
-            if full() then return rows end
           end
         end
         pos = stop

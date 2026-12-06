@@ -166,25 +166,16 @@ end
 ---@param nb marimo.ui.Notebook
 ---@param win integer
 ---@param span marimo.Span
----@param output_height integer Height of the cell's entire output in screen rows.
 ---@param picture marimo.Picture
 ---@return marimo.ui.Placement? placement Nil if no rows are visible or a popup overlaps the image.
-local function visible_placement(nb, win, span, output_height, picture)
+local function visible_placement(nb, win, span, picture)
   local info = vim.fn.getwininfo(win)[1]
-  local view, folded = api.nvim_win_call(win, function() return vim.fn.winsaveview(), vim.fn.foldclosed(span.bottom) ~= -1 end)
-  if folded then return end
-  local edge = vim.fn.screenpos(win, span.bottom, 1).row
-  local top
-  if edge > 0 then
-    top = edge + 1 + picture.offset
-  elseif view.topline == span.bottom + 1 then
-    -- Only the last topfill rows of this cell's virtual lines are on screen.
-    top = info.winrow + view.topfill - output_height + picture.offset
-  else
-    return
-  end
-  local skip = math.max(0, info.winrow - top)
-  top = top + skip
+  if api.nvim_win_call(win, function() return vim.fn.foldclosed(span.header) ~= -1 end) then return end
+  local first = span.bottom + 1 + picture.offset
+  local skip = math.max(0, info.topline - first)
+  if skip >= picture.rows then return end
+  local top = vim.fn.screenpos(win, first + skip, 1).row
+  if top == 0 then return end
   local rows = math.min(picture.rows - skip, info.winrow + info.height - top)
   if rows <= 0 then return end
   local col = info.wincol + info.textoff + 2
@@ -220,9 +211,8 @@ function M.sync(nb)
   if not frame or not win or api.nvim_win_get_tabpage(win) ~= api.nvim_get_current_tabpage() then return M.clear(nb) end
   local previous, visible = shown[nb] or {}, {}
   for _, span in ipairs(frame.spans) do
-    local layout = nb.output_layout[span.id]
-    for i, picture in ipairs(layout.pictures) do
-      local at = visible_placement(nb, win, span, #layout.rows, picture)
+    for i, picture in ipairs(span.output.pictures) do
+      local at = visible_placement(nb, win, span, picture)
       if at then
         local key = span.id .. ":" .. i
         local image = previous[key]
