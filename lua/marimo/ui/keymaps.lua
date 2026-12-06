@@ -138,6 +138,8 @@ function M.notebook(nb)
       nb:select(spans[math.max(1, math.min(target, #spans))].id, api.nvim_get_current_win())
     end, "Select a cell")
   end
+  vim.keymap.set("n", "<Down>", "j", { buffer = buf, remap = true, desc = "marimo: Next cell or output line (j)" })
+  vim.keymap.set("n", "<Up>", "k", { buffer = buf, remap = true, desc = "marimo: Previous cell or output line (k)" })
   map("gg", function()
     local spans = nb.frame and nb.frame.spans or {}
     if #spans > 0 then nb:select(spans[math.min(vim.v.count1, #spans)].id, api.nvim_get_current_win()) end

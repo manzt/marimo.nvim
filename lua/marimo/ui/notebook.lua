@@ -1,8 +1,8 @@
--- The notebook buffer: one read-only buffer showing every cell.
+-- Show cell source and output together in a read-only notebook buffer.
 --
--- Cell source and output are buffer text. Extmarks draw the frame edges,
--- signs, and highlights. The cell editor floats over it and
--- lives in `ui/editor.lua`.
+-- The status column draws each cell's line numbers and left edge. Extmarks
+-- draw the remaining edges, signs, and highlights. The floating cell editor
+-- in ui/editor.lua uses the same gutter while the user edits the source.
 
 local api = vim.api
 local Msg = require("marimo.app.msg")
@@ -80,6 +80,8 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 
 ---@class marimo.Frame : marimo.NotebookView
 ---@field lines string[]
+---@field framed_rows table<integer, marimo.Span> Maps one-based source and border rows to their cell. Output and spacer rows have no entry.
+---@field line_number_digits integer Number of digits in the longest cell's last source line number.
 ---@field spans marimo.Span[]
 ---@field by_id table<string, marimo.Span>
 
@@ -182,7 +184,51 @@ function M.foldexpr()
   return vim.v.lnum == span.header and ">1" or "1"
 end
 
---- Each cell is one fold, from its top edge to the gap below it.
+--- Measure the number column shared by the notebook and its cell editor.
+---@param win integer Window whose numbering options apply.
+---@return integer width Display columns including the trailing space, or zero when numbers are hidden.
+function Notebook:number_column_width(win)
+  local wo = vim.wo[win]
+  return (wo.number or wo.relativenumber) and math.max(wo.numberwidth, self.frame.line_number_digits + 1) or 0
+end
+
+--- Format one row of Neovim's 'statuscolumn' for the notebook or its editor.
+--- Numbering starts at one in each cell. Relative numbers follow the cursor
+--- within that cell. Output, borders, and spacers have no line number.
+---@param notebook_buf integer Notebook buffer ID embedded in the window's 'statuscolumn' expression.
+---@return string format Neovim status column text with highlight groups.
+function M.statuscolumn(notebook_buf)
+  local nb = by_buf[notebook_buf]
+  local frame = nb and nb.frame
+  local editing = api.nvim_get_current_buf() ~= notebook_buf
+  -- A cell split into a regular window can inherit the editor's status column.
+  if not frame or (editing and (not nb.float or nb.float.win ~= api.nvim_get_current_win())) then
+    return (vim.wo.number or vim.wo.relativenumber) and "%l " or ""
+  end
+  local row = vim.v.lnum
+  local span = frame.framed_rows[row]
+  if editing then span = frame.by_id[nb.float.id] end
+  local width = nb:number_column_width(0)
+  local blank = (" "):rep(width)
+  if not span or vim.v.virtnum ~= 0 then return blank .. "  " end
+  if not editing and (row == span.header or row == span.bottom) then
+    if row == span.header and vim.fn.foldclosed(row) ~= -1 then return blank .. "  " end
+    return blank .. "%#" .. nb:edge(span.id) .. "#" .. (row == span.header and "╭─" or "╰─")
+  end
+  local line = editing and row or row - span.header
+  local changed = frame.cells[span.id].changed
+  local edge = "%#" .. (changed and changed[line] and "MarimoChanged" or nb:edge(span.id)) .. "#│ "
+  if width == 0 then return edge end
+  local cursor = api.nvim_win_get_cursor(0)[1]
+  local cursor_in_cell = editing or (cursor >= span.first and cursor < span.bottom)
+  if vim.wo.relativenumber and cursor_in_cell and (cursor ~= row or not vim.wo.number) then
+    line = vim.v.relnum
+  end
+  return string.format("%" .. (width - 1) .. "d ", line) .. edge
+end
+
+--- Configure the notebook window. Each cell folds from its header through
+--- the gap below its output.
 ---@param win integer
 function Notebook:fold(win)
   local wo = vim.wo[win][0]
@@ -193,6 +239,7 @@ function Notebook:fold(win)
   wo.foldlevel = 99
   wo.foldenable = true
   wo.signcolumn = "yes:1"
+  wo.statuscolumn = [[%C%s%=%{%v:lua.require'marimo.ui.notebook'.statuscolumn(]] .. self.buf .. [[)%}]]
   wo.wrap = false
   wo.scrolloff = 0
   -- Keep the cursor inside the fixed frame when a long line scrolls sideways.
@@ -321,8 +368,8 @@ function Notebook:top_edge(span, width, hl)
     if strokes >= 1 then break end
     table.remove(labels, 1)
   end
-  if #labels == 0 then return { { "╭" .. ("─"):rep(width - 2) .. "╮", hl } } end
-  local chunks = { { "╭" .. ("─"):rep(strokes) .. " ", hl } }
+  if #labels == 0 then return { { ("─"):rep(width - 1) .. "╮", hl } } end
+  local chunks = { { ("─"):rep(strokes + 1) .. " ", hl } }
   for index, label in ipairs(labels) do
     if index > 1 then chunks[#chunks + 1] = { "  ", hl } end
     chunks[#chunks + 1] = label
@@ -348,7 +395,7 @@ function Notebook:run_hit(mouse)
   return start ~= nil and col >= start - 1 and col <= width - 2
 end
 
--- Draw the frame edges at each window's own width, so uneven splits work.
+-- Finish the frame started by the status column at each window's own width.
 api.nvim_set_decoration_provider(edges, {
   on_win = function(_, win, buf, top, bottom)
     local self = by_buf[buf]
@@ -369,15 +416,12 @@ api.nvim_set_decoration_provider(edges, {
         if span.header > top then
           mark(span.header, { virt_text = (self:top_edge(span, width, hl)), virt_text_win_col = 0 })
         end
-        local changed = frame.cells[span.id].changed
         for row = math.max(span.first, top + 1), math.min(span.bottom - 1, bottom + 1) do
-          local left = changed and changed[row - span.first + 1] and "MarimoChanged" or hl
-          mark(row, { virt_text = { { "│ ", left } }, virt_text_win_col = 0 })
           -- Diagnostic virtual text uses Neovim's default extmark priority (0x1000).
           mark(row, { virt_text = { { "│", hl } }, virt_text_win_col = width - 1, priority = 0x1001 })
         end
         if span.bottom <= bottom + 1 then
-          mark(span.bottom, { virt_text = { { "╰" .. ("─"):rep(width - 2) .. "╯", hl } }, virt_text_win_col = 0 })
+          mark(span.bottom, { virt_text = { { ("─"):rep(width - 1) .. "╯", hl } }, virt_text_win_col = 0 })
         end
       end
     end
@@ -385,19 +429,12 @@ api.nvim_set_decoration_provider(edges, {
   end,
 })
 
---- Reserve the left margin and place each cell's sign and output.
+--- Place each cell's sign and highlight its output.
 ---@param frame marimo.Frame
 function Notebook:decorate(frame)
   api.nvim_buf_clear_namespace(self.buf, marks, 0, -1)
   for _, span in ipairs(frame.spans) do
     local cell = frame.cells[span.id]
-    for row = span.first, span.bottom - 1 do
-      api.nvim_buf_set_extmark(self.buf, marks, row - 1, 0, {
-        virt_text = { { "  " } },
-        virt_text_pos = "inline",
-        right_gravity = false,
-      })
-    end
     if cell.sign and (cell.waiting or self.stale[span.id] or not cell.settling) then
       -- Leave the sign column on every source line available for diagnostics.
       api.nvim_buf_set_extmark(self.buf, marks, span.header - 1, 0, { sign_text = cell.sign[1], sign_hl_group = cell.sign[2], priority = 15 })
@@ -498,7 +535,8 @@ end
 ---@param width integer
 ---@return marimo.Frame
 local function frame_for(view, width)
-  local lines, spans, by_id = {}, {}, {}
+  local lines, spans, by_id, framed_rows = {}, {}, {}, {}
+  local longest_cell = 0
   for _, id in ipairs(view.order) do
     local cell = view.cells[id]
     local span = { id = id, lines = cell.lines, header = #lines + 1, first = #lines + 2, output = output.layout(cell, width) }
@@ -506,6 +544,8 @@ local function frame_for(view, width)
     vim.list_extend(lines, cell.lines)
     span.bottom = #lines + 1
     lines[#lines + 1] = ""
+    for row = span.header, span.bottom do framed_rows[row] = span end
+    longest_cell = math.max(longest_cell, #cell.lines)
     for _, chunks in ipairs(span.output.rows) do
       lines[#lines + 1] = table.concat(vim.tbl_map(function(chunk) return chunk[1] end, chunks))
     end
@@ -514,7 +554,13 @@ local function frame_for(view, width)
     spans[#spans + 1], by_id[id] = span, span
   end
   lines[#lines + 1] = "" -- a cursor stop below the last cell
-  return vim.tbl_extend("force", view, { lines = lines, spans = spans, by_id = by_id })
+  return vim.tbl_extend("force", view, {
+    lines = lines,
+    spans = spans,
+    by_id = by_id,
+    framed_rows = framed_rows,
+    line_number_digits = #tostring(longest_cell),
+  })
 end
 
 --- Make the buffer, its marks, and the cell editor match a frame.

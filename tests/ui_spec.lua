@@ -66,9 +66,11 @@ return {
     t.eq("a", nb.selected)
   end,
 
-  ["j and k select cells, and Enter edits the selected one"] = function()
+  ["arrow keys and j/k select cells, and Enter edits the selected one"] = function()
     local nb = attach().ui
-    keys("j")
+    keys("2<Down>")
+    t.eq({ "c", nb.frame.by_id.c.header }, { nb.selected, vim.fn.line(".") })
+    keys("<Up>")
     t.eq("b", nb.selected)
     keys("<CR>")
     t.eq("b", nb.float and nb.float.id)
@@ -534,7 +536,25 @@ return {
     local nb = program.ui
     local span = nb.frame.by_id.a
     t.eq(803, span.last - span.bottom - 1)
+    local wo = vim.wo[0][0]
+    wo.number, wo.relativenumber = true, true
+    local function gutter(row)
+      return vim.trim(api.nvim_eval_statusline(wo.statuscolumn, { use_statuscol_lnum = row }).str)
+    end
+    assert(vim.endswith(gutter(span.header), "╭─") and not gutter(span.header):match("%d"))
+    t.eq("1 │", gutter(span.first))
+    t.eq("╰─", gutter(span.bottom))
+    for _, row in ipairs({ span.bottom + 1, span.last - 1, span.last }) do t.eq("", gutter(row)) end
+    local next_cell = nb.frame.by_id.b
+    t.eq("1 │", gutter(next_cell.first), "each cell starts at one even after a long traceback")
+    api.nvim_win_set_cursor(0, { next_cell.first + 2, 0 })
+    t.eq("2 │", gutter(next_cell.first), "relative numbers measure distance within the cell")
+    t.eq("1 │", gutter(span.first), "another cell has its own numbering")
+    api.nvim_win_set_cursor(0, { span.first, 0 })
     t.eq(span.last - 1, vim.fn.search("ValueError: bad value", "W"))
+    keys("<Up>")
+    t.eq(span.last - 2, vim.fn.line("."), "inside output the arrows visit individual lines")
+    keys("<Down>")
     keys('"ayy')
     t.eq("  ValueError: bad value\n", vim.fn.getreg("a"))
     keys('Vk"ay')

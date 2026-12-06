@@ -87,25 +87,29 @@ local function neighbor(nb, id, step)
   end
 end
 
---- Where the editor window sits: over the cell's source rows.
+--- Position the editor over the preview so the source and gutter stay aligned.
+---@param nb marimo.ui.Notebook
 ---@param parent integer
 ---@param span marimo.Span
 ---@param buf integer Cell buffer.
 ---@return table config
-local function geometry(parent, span, buf)
+local function geometry(nb, parent, span, buf)
   local info = vim.fn.getwininfo(parent)[1]
   local screen = vim.fn.screenpos(parent, span.first, 1)
+  local lines = api.nvim_buf_line_count(buf)
   local available = info.height
   if screen.row > 0 then available = info.winrow + info.height - screen.row end
+  local height = math.min(lines, math.max(1, available))
+  local gutter_width = nb:number_column_width(parent) + 2 -- the left edge and its space
   return {
     relative = "win",
     win = parent,
     bufpos = { span.first - 1, 0 },
     row = 0,
-    col = 2,
+    col = -gutter_width,
     anchor = "NW",
-    width = math.max(1, info.width - info.textoff - 3),
-    height = math.min(api.nvim_buf_line_count(buf), math.max(1, available)),
+    width = math.max(1, info.width - info.textoff + gutter_width - 1),
+    height = height,
   }
 end
 
@@ -177,7 +181,7 @@ function M.position(nb)
     nb:reveal(float.parent, span)
     float.lines, float.parent_height, float.first = #span.lines, height, span.first
   end
-  local config = geometry(float.parent, span, nb.editors[float.id].buf)
+  local config = geometry(nb, float.parent, span, nb.editors[float.id].buf)
   if not vim.deep_equal(float.geometry, config) then
     api.nvim_win_set_config(float.win, config)
     float.geometry = config
@@ -296,7 +300,7 @@ local function show(nb, frame, id)
   end)
   nb:reveal(parent, span)
   local cell = nb.editors[id] or create(nb, id, draft.text)
-  local config = geometry(parent, span, cell.buf)
+  local config = geometry(nb, parent, span, cell.buf)
   local win
   if float then
     win = float.win
@@ -313,10 +317,12 @@ local function show(nb, frame, id)
     })
     nb.float = float
   end
-  vim.wo[win].winhighlight = "NormalFloat:Normal"
-  vim.wo[win].scrolloff = 0
-  vim.wo[win].wrap = false
-  vim.wo[win].signcolumn = "no"
+  local parent_wo, wo = vim.wo[parent], vim.wo[win][0]
+  wo.winhighlight, wo.scrolloff = "NormalFloat:Normal", 0
+  wo.wrap, wo.signcolumn = false, "no"
+  wo.number, wo.relativenumber = parent_wo.number, parent_wo.relativenumber
+  wo.numberwidth = parent_wo.numberwidth
+  wo.statuscolumn = parent_wo.statuscolumn
   -- Not 'winfixbuf': it would refuse a jump to a definition outright. A
   -- buffer that lands in the frame is moved to where it belongs (`ui/jumps.lua`).
   local cursor = cell.cursor or { math.min(#span.lines, math.max(1, row - span.first + 1)), 0 }
