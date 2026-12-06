@@ -3,11 +3,7 @@
 A Neovim client for the [marimo host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/README.md).
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/notebook.gif">
-    <source media="(prefers-color-scheme: light)" srcset="assets/notebook-light.gif">
-    <img src="assets/notebook-light.gif" width="650" alt="Three notebooks in Rex. Editing a cell on the left streams four rows of output and changes the tide plot. The upper right shows a duplicate definition and the lower right shows type information on hover.">
-  </picture>
+  <img src="assets/notebook.gif" width="650" alt="Three notebooks in Rex. Editing a cell on the left streams four rows of output and changes the tide plot. The upper right shows a duplicate definition and the lower right shows type information on hover.">
 </p>
 
 ## Highlights
@@ -28,8 +24,6 @@ Run `:MarimoEdit` to save the notebook and attach, starting a host if needed.
 - `:MarimoHelp` lists the commands and keybindings for the current buffer.
 - `:MarimoOpen` opens the host's web UI in the browser.
 - `:MarimoStart`, `:MarimoRestart`, `:MarimoStop` manage a notebook's runtime.
-- `:MarimoMinimap` lists cells and their dependencies in a separate panel.
-- `:MarimoEnv` edits the dependencies of a uv or Pixi notebook sandbox.
 
 ### Connect to a running host
 
@@ -45,6 +39,26 @@ Run `:Marimo` and press `e` on a notebook to attach.
 
 <p align="center">
   <img src="assets/notebook-picker.png" width="440" alt="The :Marimo picker shows tides.py running and two other notebooks available in the same project.">
+</p>
+
+### Jump between cells
+
+`:MarimoMinimap` opens a sidebar with one row per cell. Move through the rows
+to jump around the notebook. The graph beside them shows what the current cell
+reads from and what depends on it.
+
+<p align="center">
+  <img src="assets/notebook-minimap.png" width="650" alt="A cell that assigns height beside the minimap. The minimap lists seven cells and draws height's dependency on amplitude and its use by the plot cell.">
+</p>
+
+### Manage sandbox packages
+
+`:MarimoEnv` edits the dependencies of a uv or Pixi notebook sandbox.
+Add a requirement, then sync from the panel to watch the host resolve and
+install it. Expand a package to browse its dependencies.
+
+<p align="center">
+  <img src="assets/notebook-environment.gif" width="440" alt="The environment panel lists marimo and numpy. A polars row is added as a new requirement, the panel reports installing it, and the row then shows polars 2.2.0 with the environment synced.">
 </p>
 
 ## Setup
