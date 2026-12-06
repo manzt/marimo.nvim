@@ -98,6 +98,30 @@ return {
     t.eq({ nil, "b" }, { nb.float, nb.selected })
   end,
 
+  ["adding and removing source lines keeps the editor aligned between redraws"] = function()
+    local program = attach()
+    vim.cmd("tab split")
+    local parent = api.nvim_get_current_win()
+    vim.wo[parent][0].number = true
+    vim.wo[parent][0].foldcolumn = "1"
+    vim.wo[parent][0].winbar = "Notebook"
+    vim.cmd.redraw()
+    keys("j<CR>")
+    vim.cmd.redraw()
+    local win = program.ui.float.win
+    local width = api.nvim_win_get_width(win)
+    local first = program.ui.frame.by_id.b.first
+    local source = vim.fn.screenpos(parent, first, 1)
+    for _, edit in ipairs({ "oNotes<Esc>", "dd" }) do
+      keys(edit)
+      program:render()
+      t.eq(width, api.nvim_win_get_width(win), "width before the notebook gutter is redrawn")
+      vim.cmd.redraw()
+      t.eq(source, vim.fn.screenpos(win, 1, 1), "editor text stays over the notebook source")
+    end
+    vim.cmd.tabclose()
+  end,
+
   ["the minimap opens beside a cell editor and reveals an offscreen search result"] = function()
     local program = attach()
     local nb = program.ui

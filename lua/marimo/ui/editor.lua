@@ -97,19 +97,22 @@ local function geometry(nb, parent, span, buf)
   local info = vim.fn.getwininfo(parent)[1]
   local screen = vim.fn.screenpos(parent, span.first, 1)
   local lines = api.nvim_buf_line_count(buf)
-  local available = info.height
-  if screen.row > 0 then available = info.winrow + info.height - screen.row end
-  local height = math.min(lines, math.max(1, available))
+  local row = math.max(0, screen.row - info.winrow - info.winbar)
+  if span.first > info.botline then row = info.height - 1 end
+  local height = math.min(lines, math.max(1, info.height - row))
   local gutter_width = nb:number_column_width(parent) + 2 -- the left edge and its space
+  -- After a line is added or removed, textoff can shrink until the next
+  -- redraw. Keep the notebook's fold and sign columns visible throughout.
+  local fold_sign_width = api.nvim_eval_statusline("%C%s", { winid = parent, use_statuscol_lnum = span.first }).width
+  local col = math.max(fold_sign_width, info.textoff - gutter_width)
   return {
     relative = "win",
     win = parent,
     zindex = (api.nvim_win_get_config(parent).zindex or 0) + 1,
-    bufpos = { span.first - 1, 0 },
-    row = 0,
-    col = -gutter_width,
+    row = row,
+    col = col,
     anchor = "NW",
-    width = math.max(1, info.width - info.textoff + gutter_width - 1),
+    width = math.max(1, info.width - col - 1),
     height = height,
   }
 end
