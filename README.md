@@ -13,6 +13,18 @@ A Neovim client for the [marimo host protocol](https://github.com/marimo-team/ma
 - Hover, completion, and type diagnostics from notebook-aware language servers.
 - Marimo diagnostics for duplicate definitions and dependency cycles.
 
+## Installation
+
+Requires Neovim 0.12+ and marimo 0.26+.
+
+```lua
+-- lazy.nvim
+{ "manzt/marimo.nvim" }
+
+-- vim.pack
+vim.pack.add({ "https://github.com/manzt/marimo.nvim" })
+```
+
 ## Usage
 
 ```sh
@@ -61,9 +73,7 @@ install it. Expand a package to browse its dependencies.
   <img src="assets/notebook-environment.gif" width="440" alt="The environment panel lists marimo and numpy. A polars row is added as a new requirement, the panel reports installing it, and the row then shows polars 2.2.0 with the environment synced.">
 </p>
 
-## Setup
-
-Requires Neovim 0.12+ and marimo 0.26+. With lazy.nvim, add `{ "manzt/marimo.nvim" }`.
+## Configuration
 
 Kernel startup uses Neovim's built-in progress display by default. If you have
 [Fidget](https://github.com/j-hui/fidget.nvim) installed, marimo shows progress there automatically.
