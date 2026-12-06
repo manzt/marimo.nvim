@@ -38,13 +38,17 @@ local function mix(a, b)
   return bit.bor(bit.lshift(channel(16), 16), bit.lshift(channel(8), 8), channel(0))
 end
 
---- Derive frame borders from the theme's foreground colors.
+--- Define default highlights for notebook frames and the minimap. Frame
+--- borders take only the theme's foreground color. The sidebar marks its
+--- selected row with CursorLine and uses separate groups for paths and errors.
 local function define_highlights()
   local border = api.nvim_get_hl(0, { name = "FloatBorder", link = false })
   api.nvim_set_hl(0, "MarimoCellBorder", { default = true, link = "NonText" })
   api.nvim_set_hl(0, "MarimoCellBorderSelected", border.fg and { default = true, fg = border.fg } or { default = true, link = "Function" })
   api.nvim_set_hl(0, "MarimoRun", { default = true, link = "Special" })
+  api.nvim_set_hl(0, "MarimoMinimapAccent", { default = true, link = "Function" })
   api.nvim_set_hl(0, "MarimoMinimapMuted", { default = true, link = "Comment" })
+  api.nvim_set_hl(0, "MarimoMinimapSelected", { default = true, link = "CursorLine" })
   api.nvim_set_hl(0, "MarimoMinimapError", { default = true, link = "DiagnosticError" })
   api.nvim_set_hl(0, "MarimoStale", { default = true, link = "DiagnosticWarn" })
   local plain = api.nvim_get_hl(0, { name = "MarimoCellBorder", link = false })
@@ -95,7 +99,7 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 ---@field away? marimo.ui.Away A jump out of a cell took the notebook from its window. It stays attached until it is shown again.
 ---@field diagnosed table<integer, table<integer, vim.Diagnostic[]>> Published diagnostics and notebook previews from the previous draw, keyed by namespace and buffer.
 ---@field float? marimo.ui.Float The open cell editor.
----@field minimap? marimo.ui.Minimap The notebook's open minimap.
+---@field minimap? marimo.ui.Minimap The notebook's open dependency sidebar.
 ---@field stale table<string, true> The cells whose frame says they need a run.
 ---@field stale_since table<string, integer> When each cell that will soon say so began to need one, in milliseconds.
 ---@field stale_timer? uv.uv_timer_t Redraws when the next such cell is due.
