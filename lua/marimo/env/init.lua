@@ -296,7 +296,9 @@ function Panel:receive(answer)
     self.sync_incomplete = action == "write" and answer.error ~= nil
     self.tree = tree.new(self.snapshot, old_tree)
     local rows, items = self.tree:layout(self.snapshot.rows)
-    if place and self.mode == "rows" and old_tree then
+    -- A refresh at the top shows the new first package, even if the old
+    -- first package moved further down the list.
+    if place and self.mode == "rows" and old_tree and (action == "write" or place.lnum > 1) then
       local _, before = old_tree:layout(old_tree:declarations(lines(buffers.rows)))
       follow_package(place, before, items)
     end
@@ -552,6 +554,7 @@ function M.open(nb)
   end
   if self.win and api.nvim_win_is_valid(self.win) then api.nvim_set_current_win(self.win); return end
   self.win = palette.open(self.buffers[self.mode], { resize = function() self:draw() end })
+  api.nvim_win_set_cursor(self.win, { 1, 0 })
   local id = tostring(self.win)
   local scroll = api.nvim_create_autocmd("WinScrolled", { pattern = id, callback = function() self:draw_footer() end })
   api.nvim_create_autocmd("WinClosed", { pattern = id, once = true, callback = function()
