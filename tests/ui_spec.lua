@@ -1344,4 +1344,27 @@ return {
     program:dispatch(Msg.received_events({ t.event("cell", t.cell("b", "y = x + 100\nz = y * 2\ny", 2)), t.event("document", t.document({ "a", "b", "c" }, 2)) }))
     t.eq("y = x + 100", api.nvim_buf_get_lines(0, 0, 1, false)[1])
   end,
+
+  [":write! does not replace a file a notebook holds, but can write a copy"] = function()
+    local lock = require("marimo.ui.source_lock")
+    local dir = vim.fn.tempname()
+    vim.fn.mkdir(dir, "p")
+    local file, copy = dir .. "/nb.py", dir .. "/copy.py"
+    vim.fn.writefile({ "x = 1" }, file)
+    vim.cmd("silent! %bwipeout!")
+    vim.cmd.edit(file)
+    local release = lock.hold(file)
+    local ok, err = pcall(function()
+      vim.bo.modifiable = true
+      api.nvim_buf_set_lines(0, 0, -1, false, { "x = 2" })
+      t.eq(false, (pcall(vim.cmd, "silent write!")))
+      t.eq({ { "x = 1" }, true }, { vim.fn.readfile(file), vim.bo.modified })
+      vim.cmd("silent write! " .. vim.fn.fnameescape(copy))
+      t.eq({ "x = 2" }, vim.fn.readfile(copy))
+    end)
+    release()
+    vim.cmd("silent! %bwipeout!")
+    vim.fn.delete(dir, "rf")
+    assert(ok, err)
+  end,
 }
