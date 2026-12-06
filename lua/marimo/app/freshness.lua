@@ -4,6 +4,8 @@
 -- this source, every variable it read still holds the revision it read, and
 -- the executions that bound those variables are themselves current.
 
+local executions = require("marimo.app.execution")
+
 local M = {}
 
 ---@class marimo.CellResult
@@ -12,40 +14,10 @@ local M = {}
 ---@field uninstantiated? "not run"|"previous runtime" The notebook's runtime has not produced a result for the cell.
 ---@field pending boolean Work for this cell is queued or running.
 ---@field execution? string The execution whose output is shown.
----@field outputs marimo.protocol.Media[] Console outputs, the final value, and any error, in display order.
----@field error? string
----@field failure? marimo.protocol.Error The error reported by the execution whose output is shown.
+---@field display marimo.ExecutionDisplay The execution whose output is on screen.
 ---@field input? marimo.protocol.Input A prompt the running code is waiting on.
 
 local function later(a, b) return (a.created_at or "") > (b.created_at or "") end
-
---- Keep each media item intact and join adjacent console writes into one text output.
----@param logs marimo.protocol.Console[]
----@param final marimo.protocol.Output?
----@param message string?
----@return marimo.protocol.Media[]
-local function cell_outputs(logs, final, message)
-  table.sort(logs, function(a, b) return a.seq < b.seq end)
-  local outputs, lines = {}, {}
-  local function flush()
-    if #lines > 0 then
-      outputs[#outputs + 1] = { mimetype = "text/plain", data = table.concat(lines, "\n") }
-      lines = {}
-    end
-  end
-  for _, entry in ipairs(logs) do
-    if entry.content.kind == "text" then
-      lines[#lines + 1] = entry.content.text:gsub("\n$", "")
-    else
-      flush()
-      outputs[#outputs + 1] = entry.content.media
-    end
-  end
-  flush()
-  if final then outputs[#outputs + 1] = final.media end
-  if message then outputs[#outputs + 1] = { mimetype = "text/plain", data = message } end
-  return outputs
-end
 
 ---@param records marimo.Records
 ---@param retained? table<string, marimo.Retained> Each cell's last completed result, shown while the host holds none.
@@ -63,7 +35,7 @@ function M.index(records, retained)
       local state = execution.state
       if state.status ~= "completed" then
         if not active[id] or later(execution, active[id]) then active[id] = execution end
-      elseif not (state.outcome.kind == "skipped" and state.outcome.reason == "superseded") then
+      elseif executions.outcome(execution) then
         if not completed[id] or later(execution, completed[id]) then completed[id] = execution end
       end
     end
@@ -155,9 +127,6 @@ function M.index(records, retained)
     if last and not pending then state = last.state.outcome.kind end
     -- Keep the previous result on screen until the new run shows something.
     local shown = running and (output[running.id] or console[running.id]) and running or last or running
-    local outcome = shown and shown.state.outcome or {}
-    local failure = outcome.error
-    local message = failure and ((failure.name and failure.name .. ": " or "") .. failure.message) or outcome.message
     -- The order is that of marimo's own editor: a cell with source and no
     -- result from this runtime waits for its first run, whatever else holds.
     local uninstantiated
@@ -182,9 +151,7 @@ function M.index(records, retained)
       uninstantiated = uninstantiated,
       pending = pending,
       execution = shown and shown.id,
-      outputs = cell_outputs(shown and console[shown.id] or {}, shown and output[shown.id], message),
-      error = message,
-      failure = failure,
+      display = executions.display(shown, shown and console[shown.id] or {}, shown and output[shown.id]),
       input = running and prompts[running.id] or nil,
     }
   end

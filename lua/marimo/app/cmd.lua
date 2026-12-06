@@ -29,7 +29,6 @@ local M = {}
 ---@field type "show"
 ---@field title string
 ---@field text string
----@field markdown boolean
 
 ---@class marimo.Cmd.List Fill the location list with cells.
 ---@field type "list"
@@ -97,9 +96,8 @@ function M.notify(text, level) return { type = "notify", text = text, level = le
 
 ---@param title string
 ---@param text string
----@param markdown? boolean
 ---@return marimo.Cmd.Show
-function M.show(title, text, markdown) return { type = "show", title = title, text = text, markdown = markdown == true } end
+function M.show(title, text) return { type = "show", title = title, text = text } end
 
 ---@param title string
 ---@param items { id: string, text: string }[]

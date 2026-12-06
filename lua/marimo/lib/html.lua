@@ -285,8 +285,6 @@ local function rendered_markdown(raw)
   return head:find("^%s*<span%s+class=[\"']markdown[%s\"']") ~= nil or head:find("^%s*<div%s+class=[\"']markdown[%s\"']") ~= nil
 end
 
-M.limit = 16000
-
 --- Project an HTML or Markdown output.
 ---@param mime string
 ---@param raw string
@@ -294,13 +292,12 @@ M.limit = 16000
 function M.project(mime, raw)
   local rendered = rendered_markdown(raw)
   if mime == "text/markdown" and not rendered then
-    local literal = raw:sub(1, M.limit)
-    return { text = literal, markdown = literal }
+    return { text = raw, markdown = raw }
   end
   local root = M.parse(raw)
   local prose = mime == "text/markdown" or rendered
-  local result = { text = vim.trim(represent(root, false, prose, 0)):sub(1, M.limit) }
-  if prose then result.markdown = represent(root, true, true, 0):gsub("%s+$", ""):sub(1, M.limit) end
+  local result = { text = vim.trim(represent(root, false, prose, 0)) }
+  if prose then result.markdown = represent(root, true, true, 0):gsub("%s+$", "") end
   return result
 end
 

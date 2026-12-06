@@ -21,8 +21,7 @@ function M.notify(text, level) vim.notify("marimo: " .. text, levels[level or "i
 --- Show text in a centred scratch window that `q` or `<Esc>` closes.
 ---@param title string
 ---@param text string
----@param markdown boolean
-function M.show(title, text, markdown)
+function M.show(title, text)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(text, "\n", { plain = true }))
@@ -39,11 +38,6 @@ function M.show(title, text, markdown)
     col = math.max(0, math.floor((vim.o.columns - width) / 2)),
   })
   vim.wo[win].wrap = true
-  if markdown then
-    vim.b[buf].marimo_markdown = true
-    vim.bo[buf].filetype = "markdown"
-    pcall(vim.treesitter.start, buf, "markdown")
-  end
   for _, key in ipairs({ "q", "<Esc>" }) do
     vim.keymap.set("n", key, function() vim.api.nvim_win_close(win, true) end, { buffer = buf, nowait = true })
   end
@@ -125,7 +119,7 @@ end
 
 function run.notify(_, cmd) M.notify(cmd.text, cmd.level) end
 
-function run.show(_, cmd) M.show(cmd.title, cmd.text, cmd.markdown) end
+function run.show(_, cmd) M.show(cmd.title, cmd.text) end
 
 function run.list(program, cmd) program.ui:list(cmd.title, cmd.items) end
 
