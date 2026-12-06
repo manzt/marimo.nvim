@@ -61,7 +61,6 @@ local function define_highlights()
     api.nvim_set_hl(0, group, faint)
   end
   api.nvim_set_hl(0, "MarimoChanged", { default = true, link = "DiagnosticInfo" })
-  api.nvim_set_hl(0, "MarimoWaiting", { default = true, link = "DiagnosticInfo" })
 end
 define_highlights()
 api.nvim_create_autocmd("ColorScheme", {
@@ -385,7 +384,6 @@ function Notebook:top_edge(span, width, hl)
   if count > 1 and vim.diagnostic.is_enabled({ bufnr = self.buf }) then
     labels[#labels + 1] = { ("%d diagnostics"):format(count), "Comment" }
   end
-  if cell.waiting then labels[#labels + 1] = { cell.waiting, "MarimoWaiting" } end
   if cell.elapsed then labels[#labels + 1] = { duration(cell.elapsed), "Comment" } end
   if cell.running_since then
     local sec, usec = vim.uv.gettimeofday()

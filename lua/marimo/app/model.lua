@@ -73,6 +73,7 @@ local M = {}
 ---@field python_notice? string Why the kernel's Python cannot be read from this machine, as the user was last told.
 ---@field served table<string, table<string, marimo.Served>> What each language server last said of each cell, by server and cell id.
 ---@field pending_run? marimo.PendingRun
+---@field startup_message? string The last progress message sent for an ongoing kernel startup.
 ---@field decisions table<string, string> Answers to host decisions, by decision id.
 
 ---@return marimo.Records

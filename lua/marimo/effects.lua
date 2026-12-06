@@ -119,6 +119,29 @@ end
 
 function run.notify(_, cmd) M.notify(cmd.text, cmd.level) end
 
+---@param program marimo.Program
+---@param cmd marimo.Cmd.Progress
+function run.progress(program, cmd)
+  if not program.report_progress then
+    if cmd.status ~= "running" then return end
+    local title = program.model.book.path
+    local ok, fidget = pcall(require, "fidget.progress.handle")
+    if ok then
+      local handle = fidget.create({ title = title, message = cmd.text, lsp_client = { name = "marimo" } })
+      program.report_progress = function(update) handle:report({ message = update.text, done = update.status ~= "running" }) end
+      return
+    end
+    local opts = { kind = "progress", source = "marimo", title = title }
+    program.report_progress = function(update)
+      opts.status = update.status
+      local id = vim.api.nvim_echo({ { update.text } }, false, opts)
+      if id ~= -1 then opts.id = id end
+    end
+  end
+  program.report_progress(cmd)
+  if cmd.status ~= "running" then program.report_progress = nil end
+end
+
 function run.show(_, cmd) M.show(cmd.title, cmd.text) end
 
 function run.list(program, cmd) program.ui:list(cmd.title, cmd.items) end

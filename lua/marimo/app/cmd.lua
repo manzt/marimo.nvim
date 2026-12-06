@@ -25,6 +25,11 @@ local M = {}
 ---@field text string
 ---@field level "info"|"warn"|"error"
 
+---@class marimo.Cmd.Progress
+---@field type "progress"
+---@field status "running"|"success"|"failed"|"cancel"
+---@field text string
+
 ---@class marimo.Cmd.Show Open a scratch window with some text.
 ---@field type "show"
 ---@field title string
@@ -59,6 +64,7 @@ local M = {}
 ---| marimo.Cmd.Disconnect
 ---| marimo.Cmd.Request
 ---| marimo.Cmd.Notify
+---| marimo.Cmd.Progress
 ---| marimo.Cmd.Show
 ---| marimo.Cmd.List
 ---| marimo.Cmd.Choose
@@ -93,6 +99,11 @@ end
 ---@param level? "info"|"warn"|"error"
 ---@return marimo.Cmd.Notify
 function M.notify(text, level) return { type = "notify", text = text, level = level or "info" } end
+
+---@param status "running"|"success"|"failed"|"cancel"
+---@param text string
+---@return marimo.Cmd.Progress
+function M.progress(status, text) return { type = "progress", status = status, text = text } end
 
 ---@param title string
 ---@param text string

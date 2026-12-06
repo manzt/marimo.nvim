@@ -38,7 +38,7 @@ local M = {}
 ---@field input? marimo.protocol.Input A prompt the running code is waiting on.
 ---@field diagnostics marimo.Diagnostic[] Source findings and cell header diagnostics.
 ---@field served table<string, marimo.Diagnostic[]> What each language server finds wrong with it, by server.
----@field waiting? string Why the cell has not started, when it was asked to run and the host has not taken the run yet.
+---@field waiting? boolean The cell was asked to run and is waiting for a kernel.
 
 ---@class marimo.NotebookView
 ---@field order string[]
@@ -240,17 +240,6 @@ local phases = {
   closed = "○ disconnected",
 }
 
---- What a starting kernel is doing, as the host puts it ("Preparing the
---- environment", "Starting the kernel"), when the host says.
----@param model marimo.Model
----@return string?
-local function progress(model)
-  local kernel = Model.kernel(model)
-  local state = kernel and kernel.state or {}
-  local note = state.status == "starting" and state.message
-  return type(note) == "string" and note ~= "" and note or nil
-end
-
 --- What the notebook is doing: its connection until it is live, then its
 --- kernel, then how many cells that kernel has to run.
 ---@param model marimo.Model
@@ -258,13 +247,9 @@ end
 ---@return string
 local function status(model, results)
   if model.phase ~= "live" then return phases[model.phase] end
+  if model.startup_message then return "○ " .. model.startup_message:lower() end
   local kernel = Model.kernel(model)
   local state = kernel and kernel.state or {}
-  local run = model.pending_run
-  -- A kernel that was asked for is on its way before the host says so.
-  if state.status == "starting" or (run and run.started and state.status ~= "ready") then
-    return "○ " .. (progress(model) or "Starting"):lower()
-  end
   if state.status == "stopping" then return "○ stopping" end
   if state.status == "ended" and state.outcome and state.outcome.kind == "failed" then return "! kernel failed" end
   if state.status ~= "ready" then return "○ no kernel" end
@@ -330,7 +315,7 @@ function M.view(model)
       running_since = model.phase == "live" and result.state == "running" and started or nil,
       elapsed = not result.pending and not waiting[id] and started and ended and ended >= started and ended - started or nil,
       sign = (not failure or result.pending or waiting[id]) and (waiting[id] and state ~= "conflict" and signs.queued or signs[state]) or nil,
-      waiting = waiting[id] and (progress(model) or "waiting for kernel"):lower() or nil,
+      waiting = waiting[id],
       diagnostics = diagnose(model, id, source, numbers, failure),
       accent = accent,
       served = served(model, id, source),

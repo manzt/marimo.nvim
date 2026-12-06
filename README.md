@@ -49,6 +49,9 @@ Run `:Marimo` and press `e` on a notebook to attach.
 
 Requires Neovim 0.12+ and marimo 0.26+. With lazy.nvim, add `{ "manzt/marimo.nvim" }`.
 
+Kernel startup uses Neovim's built-in progress display by default. If you have
+[Fidget](https://github.com/j-hui/fidget.nvim) installed, marimo shows progress there automatically.
+
 Override any of these defaults with `setup`.
 
 ```lua
