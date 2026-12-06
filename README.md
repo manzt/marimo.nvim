@@ -29,7 +29,7 @@ For an unnamed buffer, run `:file notebook.py` first.
 
 - `:MarimoHelp` lists the commands and keybindings for the current buffer.
 - `:MarimoMinimap` opens a sidebar beside the notebook and keeps your cursor in place.
-  Move into the sidebar to search for a cell. Run the command again to close it.
+  Move into the sidebar to search for a cell or see which cells have inputs and consumers. Run the command again to close it.
 - `:MarimoOpen` opens the host's web UI in the browser.
 
 ### Connect to a running host

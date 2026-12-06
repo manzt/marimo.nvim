@@ -127,6 +127,58 @@ return {
     t.eq("a", nb.selected)
   end,
 
+  ["the minimap follows host revisions and keeps the selected cell through a reorder"] = function()
+    local program = attach()
+    local nb = program.ui
+    keys("j<leader>mm<C-w>l")
+    local function publish(event)
+      program:dispatch(Msg.received_events({ event }))
+      program:render()
+    end
+    local analysis = { document_etag = "d1", cells = {
+      a = { defs = { "x" }, refs = {}, diagnostics = {} },
+      b = { defs = { "y", "z" }, refs = { "x" }, parents = { "a" }, diagnostics = {} },
+      c = { defs = {}, refs = { "z" }, diagnostics = {} },
+    } }
+    publish(t.event("analysis", analysis))
+    local function labels() return api.nvim_buf_get_lines(0, 0, -1, false) end
+    t.eq({ "x", "y, z", "z" }, labels())
+    publish(t.event("document", t.document({ "b", "c", "a" }, 2)))
+    t.eq({ "y = x + 1", "z", "x = 1" }, labels(), "out-of-date definitions disappear")
+    t.eq({ "b", 1 }, { nb.selected, vim.fn.line(".") })
+    publish(t.event("document", t.document({ "c", "a" }, 3)))
+    t.eq({ "z", "x = 1" }, labels())
+    keys("f")
+    t.eq({ nb.buf, "c" }, { api.nvim_get_current_buf(), nb.selected })
+    local buf = nb.minimap.buf
+    nb:close()
+    assert(vim.wait(500, function() return not api.nvim_buf_is_valid(buf) end))
+  end,
+
+  ["a Markdown cell using only mo has a small dot, even before a kernel starts"] = function()
+    local program = attach()
+    program:dispatch(Msg.received_events({
+      t.event("cell", t.cell("a", "import asyncio, math\nimport marimo as mo  # notebook UI", 2)),
+      t.event("cell", t.cell("b", 'mo.md(\n    r"""\n    # Results\n    More text.\n    """\n)', 2)),
+      t.event("cell", t.cell("c", "answer = 42", 2)),
+      t.event("analysis", { document_etag = "d1", cells = {
+        a = { defs = { "asyncio", "math", "mo" }, refs = {}, diagnostics = {} },
+        b = { defs = {}, parents = { "a" }, refs = { "mo" }, diagnostics = {} },
+        c = { defs = { "answer" }, refs = {}, diagnostics = {} },
+      } }),
+    }))
+    program:render()
+    keys("j<leader>mm")
+    local buf = program.ui.minimap.buf
+    t.eq({ "import asyncio, math", "# Results", "answer" }, api.nvim_buf_get_lines(buf, 0, -1, false))
+    local ns = api.nvim_get_namespaces()["marimo-minimap"]
+    local dots = {}
+    for _, mark in ipairs(api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
+      dots[#dots + 1] = mark[4].virt_text[2][1]
+    end
+    t.eq({ "·", "·", "●" }, dots)
+  end,
+
   ["MarimoHelp lists the installed commands and mappings for each notebook buffer"] = function()
     local nb = attach().ui
     local function help()

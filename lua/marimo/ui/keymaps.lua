@@ -54,8 +54,12 @@ end
 function M.minimap(nb, buf, focus_notebook)
   bind_minimap_toggle(nb, buf)
   api.nvim_buf_create_user_command(buf, "MarimoHelp", function()
-    help(buf, "Each row is a cell in notebook order. Use j/k to preview a cell or / to search.")
-  end, { desc = "Show minimap keys" })
+    help(buf, table.concat({
+      "Each row is a cell in notebook order. Use j/k to preview a cell or / to search.",
+      "● marks a cell that defines a name or has a connection. Other cells use ·.",
+      "The short strokes in ╶● and ●╴ show an input or consumer on that side.",
+    }, "\n"))
+  end, { desc = "Show minimap keys and graph symbols" })
   vim.keymap.set("n", "f", focus_notebook, { buffer = buf, desc = "marimo: Return to the previewed cell" })
   for _, key in ipairs({ "q", "<Esc>" }) do
     vim.keymap.set("n", key, "<Cmd>MarimoMinimap<CR>", { buffer = buf, desc = "marimo: Close the minimap" })

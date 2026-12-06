@@ -6,6 +6,7 @@
 local Model = require("marimo.app.model")
 local execution = require("marimo.app.execution")
 local freshness = require("marimo.app.freshness")
+local minimap = require("marimo.app.minimap")
 local text = require("marimo.lib.text")
 local uri = require("marimo.lib.uri")
 
@@ -37,6 +38,7 @@ local M = {}
 
 ---@class marimo.NotebookView
 ---@field order string[]
+---@field minimap_dependencies? marimo.MinimapDependencies Cell dependencies for the displayed document revision.
 ---@field cells table<string, marimo.CellView>
 ---@field can_run boolean
 ---@field modified boolean
@@ -279,6 +281,7 @@ function M.view(model)
   local results = freshness.index(model.records, model.retained)
   local frame = {
     order = doc.order,
+    minimap_dependencies = minimap.dependencies(model),
     cells = {},
     drafts = {},
     can_run = model.ops["runtime.run"] == true,
