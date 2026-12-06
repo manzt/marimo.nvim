@@ -9,6 +9,7 @@
 local api = vim.api
 local Msg = require("marimo.app.msg")
 local text = require("marimo.lib.text")
+local statusline = require("marimo.ui.statusline")
 local uri = require("marimo.lib.uri")
 
 local M = {}
@@ -223,6 +224,8 @@ local function create(nb, id, code, buf)
   local cell = { buf = buf, applying = false }
   nb.editors[id] = cell
   vim.b[cell.buf].marimo_status = vim.b[nb.buf].marimo_status -- a statusline reads it from whichever buffer is current
+  vim.b[cell.buf].marimo_kernel_status = vim.b[nb.buf].marimo_kernel_status
+  statusline.attach(buf, nb.program.model.book.path)
   vim.bo[buf].swapfile = false
   vim.bo[buf].buftype = "acwrite"
   vim.bo[buf].bufhidden = "hide"
@@ -328,6 +331,8 @@ local function show(nb, frame, id)
     nb.float = float
   end
   local parent_wo, wo = vim.wo[parent], vim.wo[win][0]
+  -- A minimal float resets its local statusline after BufWinEnter.
+  statusline.show(win)
   wo.winhighlight, wo.scrolloff = "NormalFloat:Normal", 0
   wo.wrap, wo.signcolumn = false, "no"
   wo.number, wo.relativenumber = parent_wo.number, parent_wo.relativenumber

@@ -12,7 +12,7 @@ local app = require("marimo.app.update")
 local Cmd = require("marimo.app.cmd")
 local effects = require("marimo.effects")
 local sync = require("marimo.app.sync")
-local view = require("marimo.app.view").view
+local view = require("marimo.app.view")
 
 local M = {}
 
@@ -92,8 +92,12 @@ end
 --- Draw the model now.
 function Program:render()
   if self.stopped then return end
-  local frame = view(self.model)
-  if frame then self.ui:draw(frame) end
+  local frame = view.view(self.model)
+  if frame then
+    self.ui:draw(frame)
+  else
+    self.ui:report(view.status(self.model))
+  end
 end
 
 --- Whether an edit or a save is waiting on the host. `:write` waits on this.

@@ -47,6 +47,7 @@ local M = {}
 ---@field can_run boolean
 ---@field modified boolean
 ---@field status string What the notebook is doing, in a few words: its connection until it is live, then its kernel.
+---@field kernel_status string Short statusline label for the host connection or the kernel.
 ---@field drafts table<string, { text: string, orphan: boolean, modified: boolean }> Text each editor buffer should hold.
 ---@field document marimo.lsp.Notebook The notebook as a language server should read it.
 ---@field python? { prefix: string, executable?: string } The Python the notebook's kernel runs in, when one is running, has said, and what it said is on this machine.
@@ -234,32 +235,53 @@ local function document(model)
 end
 
 local phases = {
-  connecting = "○ connecting",
-  snapshot = "○ syncing",
-  reconnecting = "○ reconnecting",
-  closed = "○ disconnected",
+  connecting = { "○ connecting", "… Connecting" },
+  snapshot = { "○ syncing", "… Syncing" },
+  reconnecting = { "○ reconnecting", "… Reconnecting" },
+  closed = { "○ disconnected", "○ Disconnected" },
 }
 
---- What the notebook is doing: its connection until it is live, then its
---- kernel, then how many cells that kernel has to run.
+--- Describe the connection even before the first notebook snapshot is complete.
+--- The detailed status includes startup progress and cell counts. The compact
+--- label stays short enough to read beside the notebook name.
 ---@param model marimo.Model
----@param results table<string, marimo.CellResult>
----@return string
-local function status(model, results)
-  if model.phase ~= "live" then return phases[model.phase] end
-  if model.startup_message then return "○ " .. model.startup_message:lower() end
+---@param results? table<string, marimo.CellResult> Cell results from a complete frame.
+---@return string status
+---@return string kernel_status
+function M.status(model, results)
+  if model.phase ~= "live" or not results then
+    local phase = phases[model.phase] or phases.snapshot
+    return phase[1], phase[2]
+  end
+  if model.startup_message then return "○ " .. model.startup_message:lower(), "… Starting" end
   local kernel = Model.kernel(model)
   local state = kernel and kernel.state or {}
-  if state.status == "stopping" then return "○ stopping" end
-  if state.status == "ended" and state.outcome and state.outcome.kind == "failed" then return "! kernel failed" end
-  if state.status ~= "ready" then return "○ no kernel" end
-  local busy = 0
+  if state.status == "starting" then return "○ starting kernel", "… Starting" end
+  if state.status == "stopping" then return "○ stopping", "… Stopping" end
+  if state.status == "ended" and state.outcome and state.outcome.kind == "failed" then return "! kernel failed", "! Kernel failed" end
+  if not kernel or state.status ~= "ready" then return "○ no kernel", "○ No kernel" end
+  local busy, running = 0, false
   for _, id in ipairs(model.doc.order) do
     local result = results[id]
-    if result and (result.state == "running" or result.state == "queued") then busy = busy + 1 end
+    if result and result.pending then
+      if result.input then return "… waiting for input", "? Waiting for input" end
+      busy = busy + 1
+      running = running or result.state == "running"
+    end
   end
-  if busy == 0 then return "● ready" end
-  return busy == 1 and "… running 1 cell" or ("… running %d cells"):format(busy)
+  -- Scratch code and work scheduled by the host can run without a cell.
+  local queued = false
+  for _, run in pairs(model.records.run) do
+    if run.runtime_id == kernel.id then
+      running = running or run.state.status == "running"
+      queued = queued or run.state.status == "queued"
+    end
+  end
+  if busy == 0 and not running and not queued then return "● ready", "● Ready" end
+  local activity = running and "Running" or "Queued"
+  local detail = "… " .. activity:lower()
+  if busy > 0 then detail = detail .. (" %d %s"):format(busy, busy == 1 and "cell" or "cells") end
+  return detail, "… " .. activity
 end
 
 ---@param model marimo.Model
@@ -274,9 +296,9 @@ function M.view(model)
     cells = {},
     drafts = {},
     can_run = model.ops["runtime.run"] == true,
-    status = status(model, results),
     modified = Model.has_drafts(model) or (model.sync.unsaved and doc.etag ~= doc.saved_etag),
   }
+  frame.status, frame.kernel_status = M.status(model, results)
   local can_edit = model.phase == "live" and model.ops["notebook.edit"] == true
   -- The cells of a run that waits for a kernel: asked to run, and not yet with the host.
   local waiting = {} ---@type table<string, true>

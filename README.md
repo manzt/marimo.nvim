@@ -27,16 +27,9 @@ Run `:MarimoEdit` to save the notebook and attach, starting a host if needed.
 
 - `:MarimoHelp` lists the commands and keybindings for the current buffer.
 - `:MarimoOpen` opens the host's web UI in the browser.
-- `:MarimoStart` starts the notebook's Python kernel without running any cells.
-  Use `:MarimoRestart` for a fresh kernel or `:MarimoStop` to shut it down.
-  Both cancel pending runs and clear Python state for everyone attached to
-  the notebook. The notebook stays open.
+- `:MarimoStart`, `:MarimoRestart`, `:MarimoStop` manage a notebook's runtime.
 - `:MarimoMinimap` lists cells and their dependencies in a separate panel.
-- `:MarimoEnv` edits the dependencies of a running uv or Pixi notebook sandbox.
-  Expand a package in place to browse its dependencies. A gutter bar marks each
-  staged requirement. Place the cursor on its row to see what changed, then
-  sync from the panel to watch the host resolve and install the packages.
-  This experimental command uses marimo's private package APIs through `runtime.execute`.
+- `:MarimoEnv` edits the dependencies of a uv or Pixi notebook sandbox.
 
 ### Connect to a running host
 
@@ -60,6 +53,8 @@ Requires Neovim 0.12+ and marimo 0.26+. With lazy.nvim, add `{ "manzt/marimo.nvi
 
 Kernel startup uses Neovim's built-in progress display by default. If you have
 [Fidget](https://github.com/j-hui/fidget.nvim) installed, marimo shows progress there automatically.
+
+Add `%{get(b:, 'marimo_kernel_status', '')}` to your statusline to show the kernel status.
 
 Override any of these defaults with `setup`.
 
