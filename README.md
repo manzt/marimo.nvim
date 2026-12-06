@@ -28,6 +28,11 @@ Run `:MarimoEdit` to save the notebook and attach, starting a host if needed.
 - `:MarimoHelp` lists the commands and keybindings for the current buffer.
 - `:MarimoOpen` opens the host's web UI in the browser.
 - `:MarimoMinimap` lists cells and their dependencies in a separate panel.
+- `:MarimoEnv` edits the dependencies of a running uv or Pixi notebook sandbox.
+  Expand a package in place to browse its dependencies. A gutter bar marks each
+  staged requirement. Place the cursor on its row to see what changed, then
+  sync from the panel to watch the host resolve and install the packages.
+  This experimental command uses marimo's private package APIs through `runtime.execute`.
 
 ### Connect to a running host
 

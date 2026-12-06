@@ -22,25 +22,9 @@ function M.notify(text, level) vim.notify("marimo: " .. text, levels[level or "i
 ---@param title string
 ---@param text string
 function M.show(title, text)
-  local buf = vim.api.nvim_create_buf(false, true)
-  vim.bo[buf].bufhidden = "wipe"
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(text, "\n", { plain = true }))
-  vim.bo[buf].modifiable = false
-  local width, height = math.min(88, vim.o.columns - 4), math.min(24, vim.o.lines - 5)
-  local win = vim.api.nvim_open_win(buf, true, {
-    relative = "editor",
-    border = "rounded",
-    style = "minimal",
-    title = " " .. title .. " ",
-    width = math.max(1, width),
-    height = math.max(1, height),
-    row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1),
-    col = math.max(0, math.floor((vim.o.columns - width) / 2)),
-  })
-  vim.wo[win].wrap = true
-  for _, key in ipairs({ "q", "<Esc>" }) do
-    vim.keymap.set("n", key, function() vim.api.nvim_win_close(win, true) end, { buffer = buf, nowait = true })
-  end
+  require("marimo.ui.palette").show(title, function(put)
+    for _, line in ipairs(vim.split(text, "\n", { plain = true })) do put(2, { { line } }) end
+  end)
 end
 
 ---@type table<string, fun(program: marimo.Program, cmd: table)>
@@ -115,6 +99,26 @@ function run.request(program, cmd)
     headers = vim.tbl_extend("keep", cmd.headers or {}, { ["Idempotency-Key"] = key }),
     timeout_ms = cmd.timeout_ms,
   }, function(result) program:dispatch(cmd.reply(result)) end)
+end
+
+function run.env_execute(program, cmd)
+  local ok, code = pcall(require("marimo.lib.env_adapter").code, cmd.payload)
+  if not ok then return program:dispatch(Msg.got_env_run(cmd.serial, { ok = false, message = tostring(code) })) end
+  run.request(program, { op = "runtime.execute", body = { code = code }, reply = function(result)
+    return Msg.got_env_run(cmd.serial, result)
+  end })
+end
+
+function run.env_result(program, cmd)
+  if program.ui.env then program.ui.env:receive(cmd.value) end
+end
+
+function run.env_progress(program, cmd)
+  if program.ui.env then program.ui.env:progress(cmd.text) end
+end
+
+function run.env_wait(program, cmd)
+  vim.defer_fn(function() program:dispatch(Msg.env_expired(cmd.serial)) end, 3000)
 end
 
 function run.notify(_, cmd) M.notify(cmd.text, cmd.level) end

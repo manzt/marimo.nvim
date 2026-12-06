@@ -105,6 +105,7 @@ end
 function Program:stop()
   if self.stopped then return end
   self.stopped = true
+  if self.ui.env then self.ui.env:dispose() end
   if self.stream then self.stream() end
   if self.host_job then pcall(vim.fn.jobstop, self.host_job) end
   self.on_stop()

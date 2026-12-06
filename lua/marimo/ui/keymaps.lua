@@ -14,28 +14,32 @@ local M = {}
 ---@param buf integer
 ---@param intro? string Usage notes shown above the installed mappings.
 local function help(buf, intro)
-  local lines = { intro or ":w saves the notebook. :w! keeps your draft in a conflict.", "" }
-  for _, mode in ipairs({ { "n", "Normal" }, { "i", "Insert" }, { "x", "Visual" } }) do
-    local rows = {}
-    for _, mapping in ipairs(api.nvim_buf_get_keymap(buf, mode[1])) do
-      local desc = mapping.desc and mapping.desc:match("^marimo: (.+)")
-      if desc then rows[#rows + 1] = ("  %-16s %s"):format(mapping.lhs, desc) end
+  local palette = require("marimo.ui.palette")
+  palette.show("marimo help", function(put)
+    for _, line in ipairs(vim.split(intro or ":w saves the notebook. :w! keeps your draft in a conflict.", "\n")) do
+      put(2, { { line } })
     end
-    if #rows > 0 then
-      table.sort(rows)
-      lines[#lines + 1] = mode[2]
-      vim.list_extend(lines, rows)
-      lines[#lines + 1] = ""
+    for _, mode in ipairs({ { "n", "Normal" }, { "i", "Insert" }, { "x", "Visual" } }) do
+      local rows = {}
+      for _, mapping in ipairs(api.nvim_buf_get_keymap(buf, mode[1])) do
+        local desc = mapping.desc and mapping.desc:match("^marimo: (.+)")
+        if desc then rows[#rows + 1] = { key = mapping.lhs, desc = desc } end
+      end
+      if #rows > 0 then
+        table.sort(rows, function(a, b) return a.key < b.key end)
+        put(0, {})
+        palette.shortcuts(put, rows, mode[2])
+      end
     end
-  end
-  lines[#lines + 1] = "Commands"
-  for name, cmd in vim.spairs(api.nvim_buf_get_commands(buf, {})) do
-    if vim.startswith(name, "Marimo") then
-      -- 0.12 puts a Lua command's description in definition; 0.13 has desc.
-      lines[#lines + 1] = ("  :%-20s %s"):format(name, cmd.desc or cmd.definition)
+    local commands = {}
+    for name, cmd in vim.spairs(api.nvim_buf_get_commands(buf, {})) do
+      if vim.startswith(name, "Marimo") then
+        commands[#commands + 1] = { key = ":" .. name, desc = cmd.desc or cmd.definition }
+      end
     end
-  end
-  require("marimo.effects").show("marimo help", table.concat(lines, "\n"))
+    put(0, {})
+    palette.shortcuts(put, commands, "Commands")
+  end)
 end
 
 local leader_keys = { Variables = "v", Diagnostics = "e" }
@@ -230,6 +234,7 @@ local function common(nb, buf, current)
     end
   end
   command("Help", "Show keys and commands for this buffer", function() help(buf) end)
+  command("Env", "Edit the running sandbox environment", function() require("marimo.ui.env").open(nb) end)
   bind_minimap_toggle(nb, buf)
   bind_rename(nb, buf, current)
   command("Run", "Run this cell", on_cell(function(id) program:dispatch(Msg.invoked_run_cell(id, false)) end))
