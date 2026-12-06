@@ -38,6 +38,25 @@ local function put_cursor(win, cursor)
   pcall(api.nvim_win_set_cursor, win, { row, cursor[2] })
 end
 
+--- A picker or location list can return to the notebook window and then set
+--- its cursor on a source line. Open that location once the jump is complete.
+---@param nb marimo.ui.Notebook
+function M.entered_notebook(nb)
+  local win = api.nvim_get_current_win()
+  local before = api.nvim_win_get_cursor(win)
+  local mark = vim.fn.getpos("''")
+  vim.schedule(function()
+    if api.nvim_get_current_win() ~= win or api.nvim_get_current_buf() ~= nb.buf or nb.float or vim.fn.mode() ~= "n" then return end
+    local pos = api.nvim_win_get_cursor(win)
+    -- A picker can select the current position. Its jump updates the previous
+    -- context mark, while cancelling the picker leaves both positions alone.
+    if vim.deep_equal(pos, before) and vim.deep_equal(mark, vim.fn.getpos("''")) then return end
+    -- The picker already recorded the jump. Opening the editor must not put
+    -- the cell's header between the destination and the origin in Ctrl-O.
+    if nb:source_at(pos) then vim.cmd.MarimoEdit({ mods = { keepjumps = true } }) end
+  end)
+end
+
 --- Handle BufLeave in the notebook buffer. A picker sets the destination
 --- buffer before it positions the cursor. After the jump finishes, open the
 --- destination cell over the notebook if the same window still has focus.
@@ -61,7 +80,7 @@ end
 --- The editor goes on to another cell.
 ---@param nb marimo.ui.Notebook
 ---@param id string
----@param buf integer The buffer that was put in the editor's window.
+---@param buf integer? The cell URI buffer that was put in the editor's window.
 ---@param cursor integer[] Where the jump put the cursor.
 ---@param own? marimo.ui.Editor The cell that was left.
 local function to_cell(nb, id, buf, cursor, own)
@@ -73,7 +92,7 @@ local function to_cell(nb, id, buf, cursor, own)
   if win then return put_cursor(win, cursor) end
   -- A cell that cannot be opened is shown on the notebook.
   editor.close(nb)
-  if nb.editors[id] == nil then pcall(api.nvim_buf_delete, buf, { force = true }) end
+  if buf and nb.editors[id] == nil then pcall(api.nvim_buf_delete, buf, { force = true }) end
   if api.nvim_win_is_valid(parent) then nb:select(id, parent) end
 end
 
@@ -115,11 +134,26 @@ function M.entered(nb, buf)
     local own = nb.editors[float.id]
     return not (own and own.buf == buf), own
   end
-  if not misplaced() then return end
+  local moved, previous = misplaced()
+  if not moved then return end
+  if buf == nb.buf and previous then
+    -- A picker may record this position in the jumplist before it sets the
+    -- destination. Keep that entry at the source position the user left.
+    local span = nb.frame and nb.frame.by_id[nb.float.id]
+    local pos = left_at(previous.buf)
+    if span and pos then put_cursor(nb.float.win, { span.first + pos[1] - 1, pos[2] }) end
+  end
   vim.schedule(function()
     local still, own = misplaced()
     if not still then return end
     local cursor = api.nvim_win_get_cursor(nb.float.win)
+    if buf == nb.buf then
+      local id, pos = nb:source_at(cursor)
+      if id and pos then return to_cell(nb, id, nil, pos, own) end
+      local parent = nb.float.parent
+      require("marimo.ui.editor").close(nb)
+      return put_cursor(parent, cursor)
+    end
     local id = uri.cell_id(nb.uri, api.nvim_buf_get_name(buf))
     if id and nb.frame and nb.frame.cells[id] then return to_cell(nb, id, buf, cursor, own) end
     to_file(nb, buf, cursor, own)

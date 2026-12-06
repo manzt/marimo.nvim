@@ -293,7 +293,7 @@ local function show(nb, frame, id)
   local parent = float and float.parent or nb:window()
   if not span or not draft or not parent then return end
   if float then nb.editors[float.id].cursor = api.nvim_win_get_cursor(float.win) end
-  local row = float and span.first or api.nvim_win_get_cursor(parent)[1]
+  local pos = api.nvim_win_get_cursor(parent)
   api.nvim_win_call(parent, function()
     api.nvim_win_set_cursor(parent, { span.header, 0 })
     if vim.fn.foldclosed(span.header) ~= -1 then vim.cmd("normal! zo") end
@@ -305,7 +305,13 @@ local function show(nb, frame, id)
   if float then
     win = float.win
     api.nvim_win_set_config(win, config) -- resize first, so the buffer arrives in a window that fits it
-    api.nvim_win_set_buf(win, cell.buf)
+    if api.nvim_win_get_buf(win) == nb.buf then
+      -- A picker put the overview in the float on its way to this cell.
+      -- Recording that intermediate position makes Ctrl-O repeat the jump.
+      api.nvim_win_call(win, function() vim.cmd.buffer({ args = { tostring(cell.buf) }, mods = { keepjumps = true } }) end)
+    else
+      api.nvim_win_set_buf(win, cell.buf)
+    end
     float.id, float.geometry = id, config
   else
     win = api.nvim_open_win(cell.buf, true, vim.tbl_extend("force", config, { style = "minimal", border = "none" }))
@@ -325,9 +331,12 @@ local function show(nb, frame, id)
   wo.statuscolumn = parent_wo.statuscolumn
   -- Not 'winfixbuf': it would refuse a jump to a definition outright. A
   -- buffer that lands in the frame is moved to where it belongs (`ui/jumps.lua`).
-  local cursor = cell.cursor or { math.min(#span.lines, math.max(1, row - span.first + 1)), 0 }
-  cursor[1] = math.min(cursor[1], api.nvim_buf_line_count(cell.buf))
-  api.nvim_win_set_cursor(win, cursor)
+  -- A search or diagnostic can place the notebook cursor inside the source.
+  -- Entering from there takes precedence over the cell's remembered cursor.
+  local target, at = nb:source_at(pos)
+  local cursor = here == parent and target == id and at or cell.cursor
+  if not cursor then cursor = { float and 1 or math.max(1, pos[1] - span.first + 1), 0 } end
+  api.nvim_win_set_cursor(win, { math.min(cursor[1], api.nvim_buf_line_count(cell.buf)), cursor[2] })
   -- Switching buffers restores the scroll position the cell was left with,
   -- which may have been set in a shorter window. A cell that fits shows whole.
   if config.height >= api.nvim_buf_line_count(cell.buf) then
