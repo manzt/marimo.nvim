@@ -806,7 +806,7 @@ return {
       client.request = function(_, request, reply)
         if request.op == "runtime.run" then reply({ ok = false, problem = { type = "urn:marimo:problem:no-runtime" } }) end
       end
-      program:dispatch(Msg.invoked_run_cell("b", false))
+      program:dispatch(Msg.invoked_run_cells({ "b" }, false))
       local starting = runtime_event("starting", "Preparing the environment")
       program:dispatch(starting)
       program:dispatch(starting)

@@ -259,9 +259,9 @@ function handlers.got_run_reply(model, msg)
     -- Show the run as queued before its first event arrives.
     if record.id and record.state and not model.records.run[record.id] then model.records.run[record.id] = record end
     local cmds = {}
-    local first = run.cells[1]
-    local target = run.advance and Model.neighbor(model, first, 1)
-    if target and target ~= first then cmds[#cmds + 1] = Cmd.select(target, first) end
+    local last = run.cells[#run.cells]
+    local target = run.advance and Model.neighbor(model, last, 1)
+    if target and target ~= last then cmds[#cmds + 1] = Cmd.select(target, last) end
     if #run.cells > 1 then cmds[#cmds + 1] = Cmd.notify(("Submitted %d cells"):format(#run.cells)) end
     return cmds
   end
@@ -356,11 +356,11 @@ function handlers.invoked_save(model)
   return cmds
 end
 
-function handlers.invoked_run_cell(model, msg)
+function handlers.invoked_run_cells(model, msg)
   local refusal = not_ready(model) or not_granted(model, "runtime.run")
   if refusal then return refusal end
-  if not model.records.cell[msg.id] then return { Cmd.notify("Select a cell to run") } end
-  return run_cells(model, { cells = { msg.id }, advance = msg.advance })
+  if #msg.ids == 0 then return { Cmd.notify("Select a cell to run") } end
+  return run_cells(model, { cells = msg.ids, advance = msg.advance })
 end
 
 function handlers.invoked_run_stale(model)

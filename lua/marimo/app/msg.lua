@@ -228,15 +228,15 @@ function M.closed_last_window() return { type = "closed_last_window" } end
 ---@return marimo.Msg.InvokedSave
 function M.invoked_save() return { type = "invoked_save" } end
 
----@class marimo.Msg.InvokedRunCell
----@field type "invoked_run_cell"
----@field id string
----@field advance boolean Move to the next cell once the run is accepted.
+---@class marimo.Msg.InvokedRunCells
+---@field type "invoked_run_cells"
+---@field ids string[] In notebook order.
+---@field advance boolean Move to the cell after the last one once the run is accepted.
 
----@param id string
+---@param ids string[]
 ---@param advance boolean
----@return marimo.Msg.InvokedRunCell
-function M.invoked_run_cell(id, advance) return { type = "invoked_run_cell", id = id, advance = advance } end
+---@return marimo.Msg.InvokedRunCells
+function M.invoked_run_cells(ids, advance) return { type = "invoked_run_cells", ids = ids, advance = advance } end
 
 ---@class marimo.Msg.InvokedRunStale
 ---@field type "invoked_run_stale"
@@ -437,7 +437,7 @@ end
 ---| marimo.Msg.LeftCell
 ---| marimo.Msg.ClosedLastWindow
 ---| marimo.Msg.InvokedSave
----| marimo.Msg.InvokedRunCell
+---| marimo.Msg.InvokedRunCells
 ---| marimo.Msg.InvokedRunStale
 ---| marimo.Msg.InvokedRunAll
 ---| marimo.Msg.InvokedStaleList

@@ -127,7 +127,7 @@ return {
     local model = t.live()
     update(model, Msg.opened_editor("a"))
     update(model, Msg.changed_draft("a", "x = 2"))
-    local cmds = update(model, Msg.invoked_run_cell("a", false))
+    local cmds = update(model, Msg.invoked_run_cells({ "a" }, false))
     t.eq({ "notebook.edit" }, vim.tbl_map(function(cmd) return cmd.op end, cmds))
     cmds = update(model, cmds[1].reply(accepted(2)))
     t.eq("runtime.run", cmds[1].op)
@@ -136,7 +136,7 @@ return {
 
   ["a run waits for kernel startup and retries once"] = function()
     local model = t.live()
-    local run = update(model, Msg.invoked_run_cell("a", false))[1]
+    local run = update(model, Msg.invoked_run_cells({ "a" }, false))[1]
     local start = t.of(update(model, run.reply(problem("no-runtime"))), "request")[1]
     t.eq("runtime.start", start.op)
     local frame = view(model)
@@ -359,7 +359,7 @@ return {
 
   ["a runtime that fails to start ends the wait"] = function()
     local model = t.live()
-    local run = update(model, Msg.invoked_run_cell("a", false))[1]
+    local run = update(model, Msg.invoked_run_cells({ "a" }, false))[1]
     local start = t.of(update(model, run.reply(problem("no-runtime"))), "request")[1]
     update(model, start.reply(ok({ id = "r1", state = { status = "starting" } })))
     local ended = { id = "r1", state = { status = "ended", outcome = { kind = "failed", message = "no kernel" } } }
@@ -371,7 +371,7 @@ return {
 
   ["a host decision is put to the user and its answer reused"] = function()
     local model = t.live()
-    local run = update(model, Msg.invoked_run_cell("a", false))[1]
+    local run = update(model, Msg.invoked_run_cells({ "a" }, false))[1]
     local start = t.of(update(model, run.reply(problem("no-runtime"))), "request")[1]
     local decisions = { { id = "environment", prompt = "Where?", options = { { id = "sandbox", label = "Sandbox" } } } }
     local choose = update(model, start.reply(problem("decision-required", { decisions = decisions })))[1]
@@ -408,8 +408,8 @@ return {
   ["stop and restart cancel queued work and ignore replies from the previous kernel"] = function()
     for _, op in ipairs({ "runtime.stop", "runtime.restart" }) do
       local model = t.live()
-      local run = update(model, Msg.invoked_run_cell("a", false))[1]
-      local other_run = update(model, Msg.invoked_run_cell("b", false))[1]
+      local run = update(model, Msg.invoked_run_cells({ "a" }, false))[1]
+      local other_run = update(model, Msg.invoked_run_cells({ "b" }, false))[1]
       local start = t.of(update(model, run.reply(problem("no-runtime"))), "request")[1]
       local decisions = { { id = "environment", prompt = "Where?", options = { { id = "sandbox", label = "Sandbox" } } } }
       local choose = update(model, start.reply(problem("decision-required", { decisions = decisions })))[1]
@@ -423,11 +423,12 @@ return {
     end
   end,
 
-  ["advancing after a run moves the user only from the cell that ran"] = function()
+  ["advancing after a run moves the user past the last cell, only from that cell"] = function()
     local model = t.live()
-    local run = update(model, Msg.invoked_run_cell("a", true))[1]
-    local cmds = update(model, run.reply(ok({ id = "run1", state = { status = "queued" }, origin = { kind = "cells", cell_ids = { "a" } } })))
-    t.eq({ { type = "select", id = "b", from = "a" } }, cmds)
+    update(model, Msg.received_events({ t.event("cell", t.cell("c", "z", 1)), t.event("document", t.document({ "a", "b", "c" }, 2)) }))
+    local run = update(model, Msg.invoked_run_cells({ "a", "b" }, true))[1]
+    local cmds = update(model, run.reply(ok({ id = "run1", state = { status = "queued" }, origin = { kind = "cells", cell_ids = { "a", "b" } } })))
+    t.eq({ type = "select", id = "c", from = "b" }, cmds[1])
   end,
 
   ["a host edit to other lines merges into the draft"] = function()
@@ -514,7 +515,7 @@ return {
     update(model, Msg.began_typing("b"))
     update(model, Msg.changed_draft("b", "y = x + 1\ny  # mine"))
     update(model, Msg.received_events({ t.event("cell", t.cell("b", "y = x + 100\ny", 2)), t.event("document", t.document({ "a", "b" }, 2, false)) }))
-    local request = update(model, Msg.invoked_run_cell("b", false))[1]
+    local request = update(model, Msg.invoked_run_cells({ "b" }, false))[1]
     t.eq({ "notebook.edit", "y = x + 100\ny  # mine" }, { request.op, request.body.changes[1].cell.code })
     t.eq("b", model.typing, "later changes are held again")
   end,
@@ -570,7 +571,7 @@ return {
   ["a cell in conflict is not run, and the others are"] = function()
     local model = t.live()
     conflict(model)
-    t.eq({ "notify" }, kinds(update(model, Msg.invoked_run_cell("a", false))))
+    t.eq({ "notify" }, kinds(update(model, Msg.invoked_run_cells({ "a" }, false))))
     local cmds = update(model, Msg.invoked_run_all())
     t.eq({ "notify", "request" }, kinds(cmds))
     t.eq({ { id = "b", etag = "b-1" } }, cmds[2].body.cells)
