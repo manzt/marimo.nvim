@@ -62,16 +62,27 @@ end
 -- mappings may only become available when the first Python cell is opened.
 local function inherit_rename(nb, buf, group)
   local seen = {}
-  local function copy(mappings)
-    for _, map in ipairs(api.nvim_buf_get_keymap(buf, "n")) do seen[map.lhs] = true end
-    for _, map in ipairs(mappings) do
-      -- Neovim's built-in grn wraps the function so LSP can load lazily.
-      if not seen[map.lhs] and (map.callback == vim.lsp.buf.rename or (map.lhs == "grn" and map.desc == "vim.lsp.buf.rename()")) then
-        vim.keymap.set("n", map.lhs, "<Cmd>MarimoRename<CR>", { buffer = buf, desc = "marimo: Rename the cell" })
-        seen[map.lhs] = true
+  local function is_rename(map)
+    -- Neovim's built-in grn wraps the function so LSP can load lazily.
+    return map.callback == vim.lsp.buf.rename or (map.lhs == "grn" and map.desc == "vim.lsp.buf.rename()")
+  end
+  local function bind(lhs)
+    if seen[lhs] then return end
+    seen[lhs] = true
+    api.nvim_buf_call(buf, function()
+      local map = vim.fn.maparg(lhs, "n", false, true)
+      if vim.tbl_isempty(map) or (map.buffer == 0 and is_rename(map)) then
+        vim.keymap.set("n", lhs, "<Cmd>MarimoRename<CR>", { buffer = buf, desc = "marimo: Rename the cell" })
       end
+    end)
+  end
+  local function copy(mappings)
+    for _, map in ipairs(mappings) do
+      if is_rename(map) then bind(map.lhs) end
     end
   end
+  -- A notebook opened from the picker may have no Python buffer or LSP mappings yet.
+  bind(vim.fn.keytrans(vim.keycode("<leader>rn")))
   local file = nb.program.model.book.file
   local source = file and uri.buffer(file)
   if source then copy(api.nvim_buf_get_keymap(source, "n")) end

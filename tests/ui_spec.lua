@@ -618,7 +618,11 @@ return {
     local default
     vim.ui.input = function(opts, cb) default, answer = opts.default, cb end
     local ok, err = pcall(function()
-      keys("grn")
+      keys("<leader>mm<C-w>l<leader>rn")
+      t.eq("_", default, "rename works in the minimap before opening a Python buffer")
+      answer(nil)
+      default = nil
+      keys("q<leader>rn")
       t.eq("_", default)
       keys("j") -- the prompt still belongs to cell a
       answer("load_data")
@@ -647,6 +651,19 @@ return {
       t.eq("_", nb.frame.cells.a.name)
     end)
     vim.ui.input = original
+    assert(ok, err)
+  end,
+
+  ["cell rename respects an existing leader mapping"] = function()
+    local calls = 0
+    vim.keymap.set("n", "<leader>rn", function() calls = calls + 1 end)
+    local ok, err = pcall(function()
+      attach()
+      keys("<leader>rn<leader>mm<C-w>l<leader>rn")
+      t.eq(2, calls)
+      t.eq("<Cmd>MarimoRename<CR>", vim.fn.maparg("grn", "n"))
+    end)
+    vim.keymap.del("n", "<leader>rn")
     assert(ok, err)
   end,
 
