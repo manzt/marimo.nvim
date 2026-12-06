@@ -264,12 +264,16 @@ function M.invoked_interrupt() return { type = "invoked_interrupt" } end
 ---@field anchor string The cell they go beside; "" adds at the end.
 ---@field above boolean Above the anchor, not below it.
 ---@field cells { id: string, code: string }[] In order, each with an id made up for it.
+---@field keep_selection? boolean Leave the cursor on its current cell when inserting blank cells.
 
 ---@param anchor string
 ---@param above boolean
 ---@param cells { id: string, code: string }[]
+---@param keep_selection? boolean
 ---@return marimo.Msg.InvokedInsert
-function M.invoked_insert(anchor, above, cells) return { type = "invoked_insert", anchor = anchor, above = above, cells = cells } end
+function M.invoked_insert(anchor, above, cells, keep_selection)
+  return { type = "invoked_insert", anchor = anchor, above = above, cells = cells, keep_selection = keep_selection }
+end
 
 ---@class marimo.Msg.InvokedDuplicateCell
 ---@field type "invoked_duplicate_cell"
@@ -281,15 +285,15 @@ function M.invoked_insert(anchor, above, cells) return { type = "invoked_insert"
 ---@return marimo.Msg.InvokedDuplicateCell
 function M.invoked_duplicate_cell(id, new_id) return { type = "invoked_duplicate_cell", id = id, new_id = new_id } end
 
----@class marimo.Msg.InvokedMoveCell
----@field type "invoked_move_cell"
----@field id string
+---@class marimo.Msg.InvokedMoveCells
+---@field type "invoked_move_cells"
+---@field ids string[] Consecutive cells in notebook order.
 ---@field delta integer How many places down; negative is up.
 
----@param id string
+---@param ids string[]
 ---@param delta integer
----@return marimo.Msg.InvokedMoveCell
-function M.invoked_move_cell(id, delta) return { type = "invoked_move_cell", id = id, delta = delta } end
+---@return marimo.Msg.InvokedMoveCells
+function M.invoked_move_cells(ids, delta) return { type = "invoked_move_cells", ids = ids, delta = delta } end
 
 ---@class marimo.Msg.InvokedDeleteCells
 ---@field type "invoked_delete_cells"
@@ -417,7 +421,7 @@ function M.dismissed_decision(decision) return { type = "dismissed_decision", de
 ---| marimo.Msg.InvokedInterrupt
 ---| marimo.Msg.InvokedInsert
 ---| marimo.Msg.InvokedDuplicateCell
----| marimo.Msg.InvokedMoveCell
+---| marimo.Msg.InvokedMoveCells
 ---| marimo.Msg.InvokedDeleteCells
 ---| marimo.Msg.InvokedUndo
 ---| marimo.Msg.InvokedRedo

@@ -581,7 +581,7 @@ return {
 
   ["a change to the cells that the document outran is worked out again, once"] = function()
     local model = t.live()
-    local first = update(model, Msg.invoked_move_cell("a", 1))[1]
+    local first = update(model, Msg.invoked_move_cells({ "a" }, 1))[1]
     t.eq(1, model.restructuring)
     local moved = t.document({ "b", "a" }, 5)
     local again = update(model, first.reply(problem("precondition-failed", { document = moved, index = 0 })))
@@ -664,14 +664,14 @@ return {
 
   ["a change to the cells is unsaved work until the notebook is saved"] = function()
     local model = t.live()
-    local move = update(model, Msg.invoked_move_cell("a", 1))[1]
+    local move = update(model, Msg.invoked_move_cells({ "a" }, 1))[1]
     update(model, move.reply(ok({ document = t.document({ "b", "a" }, 2, false), cells = {} })))
     t.eq({ true, true }, { view(model).modified, Model.unsaved(model) })
   end,
 
   ["a new change to the cells forgets what was undone"] = function()
     local model = t.live()
-    update(model, Msg.invoked_move_cell("a", 1))
+    update(model, Msg.invoked_move_cells({ "a" }, 1))
     update(model, Msg.received_events({ t.event("document", t.document({ "b", "a" }, 2)) }))
     update(model, Msg.invoked_undo())
     update(model, Msg.received_events({ t.event("document", t.document({ "a", "b" }, 3)) }))
@@ -682,9 +682,9 @@ return {
   ["a cell moves by a count, stops at the ends, and moves back on undo"] = function()
     local model = t.live()
     update(model, Msg.received_events({ t.event("cell", t.cell("c", "z", 1)), t.event("document", t.document({ "a", "b", "c" }, 2)) }))
-    t.eq({ "b", "c", "a" }, update(model, Msg.invoked_move_cell("a", 5))[1].body.changes[1].order)
+    t.eq({ "b", "c", "a" }, update(model, Msg.invoked_move_cells({ "a" }, 5))[1].body.changes[1].order)
     update(model, Msg.received_events({ t.event("document", t.document({ "b", "c", "a" }, 3)) }))
-    t.eq({}, update(model, Msg.invoked_move_cell("a", 1)), "already last")
+    t.eq({}, update(model, Msg.invoked_move_cells({ "a" }, 1)), "already last")
     t.eq({ "a", "b", "c" }, update(model, Msg.invoked_undo())[1].body.changes[1].order)
   end,
 

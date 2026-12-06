@@ -37,6 +37,7 @@ local M = {}
 ---@field kind "insert"|"remove"|"place"
 ---@field id? string The cell to remove or place.
 ---@field cell? marimo.protocol.CellInput The cell to insert.
+---@field keep_selection? boolean Insert without selecting the new cell.
 ---@field after? string The cell an inserted or placed cell goes below; "" puts it first.
 
 ---@class marimo.PendingRun A run waiting on an edit or a runtime.

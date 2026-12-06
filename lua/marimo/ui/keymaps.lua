@@ -1,4 +1,4 @@
--- Commands and keys for the notebook buffer and the cell buffers.
+-- Commands and keys for the notebook, its cell editors, and the minimap.
 --
 -- A handler reads what it needs from the editor (the cell under the cursor,
 -- a count, a confirmation) and sends a message. It decides nothing else.
@@ -47,16 +47,87 @@ local function bind_minimap_toggle(nb, buf)
   vim.keymap.set("n", "<leader>mm", "<Cmd>MarimoMinimap<CR>", { buffer = buf, desc = "marimo: Toggle the minimap" })
 end
 
+-- The same cell operations apply to a minimap row and a notebook frame.
+-- Each view supplies its mappings so notebook output can keep native motions.
+---@param nb marimo.ui.Notebook
+---@param buf integer
+---@param map fun(key: string, action: fun(), desc: string, mode?: string|string[])
+local function bind_cell_edits(nb, buf, map)
+  local sidebar = buf ~= nb.buf
+  local editor = require("marimo.ui.editor")
+  local function cursor_index()
+    local row = vim.fn.line(".")
+    if sidebar then return row end
+    local _, index = nb:at(row)
+    return index
+  end
+  local function current()
+    return nb.frame and nb.frame.order[cursor_index()]
+  end
+  local function counted()
+    local first = cursor_index()
+    return nb.frame and first and vim.list_slice(nb.frame.order, first, first + vim.v.count1 - 1) or {}
+  end
+  local function selected()
+    vim.cmd("normal! \27")
+    local first, last = vim.fn.line("'<"), vim.fn.line("'>")
+    if sidebar then return nb.frame and vim.list_slice(nb.frame.order, first, last) or {} end
+    local ids = {}
+    for _, span in ipairs(nb.frame and nb.frame.spans or {}) do
+      if span.header <= last and span.bottom >= first then ids[#ids + 1] = span.id end
+    end
+    return ids
+  end
+
+  local function open_new(above)
+    local id = edits.add(nb, current(), above)
+    if id then editor.open(nb, id, true) end
+  end
+  map("i", function() editor.open(nb, current(), true) end, "Edit the cell in Insert mode")
+  map("o", function() open_new(false) end, "Add a cell below and edit it")
+  map("O", function() open_new(true) end, "Add a cell above and edit it")
+  map("]<Space>", function() edits.add(nb, current(), false, vim.v.count1, true) end, "Add blank cells below")
+  map("[<Space>", function() edits.add(nb, current(), true, vim.v.count1, true) end, "Add blank cells above")
+  map("dd", function() edits.delete(nb, counted(), vim.v.register) end, "Delete the cell")
+  map("yy", function() edits.yank(nb, counted(), vim.v.register) end, "Yank the cell")
+  map("p", function() edits.put(nb, current(), false, vim.v.register, vim.v.count1) end, "Paste cells below")
+  map("P", function() edits.put(nb, current(), true, vim.v.register, vim.v.count1) end, "Paste cells above")
+  map("u", function() nb:edit_cells(Msg.invoked_undo()) end, "Undo the last change to the cells")
+  map("<C-r>", function() nb:edit_cells(Msg.invoked_redo()) end, "Redo the last change to the cells")
+  for key, action in pairs({ y = edits.yank, d = edits.delete }) do
+    map(key, function()
+      local register = vim.v.register
+      if sidebar and vim.fn.mode() ~= "V" then
+        return vim.cmd.normal({ args = { '"' .. register .. key }, bang = true })
+      end
+      action(nb, selected(), register)
+    end, key == "y" and "Yank the selected cells" or "Delete the selected cells", "x")
+  end
+  for key, delta in pairs({ ["]e"] = 1, ["[e"] = -1 }) do
+    map(key, function()
+      local active, distance = current(), delta * vim.v.count1
+      local ids = vim.fn.mode() == "n" and { active } or selected()
+      if #ids == 0 then return end
+      nb:edit_cells(Msg.invoked_move_cells(ids, distance))
+      nb:focus(active)
+    end, delta > 0 and "Move cells down" or "Move cells up", { "n", "x" })
+  end
+
+  api.nvim_buf_create_user_command(buf, "MarimoAdd", function() edits.add(nb, current(), false) end, { desc = "Add a cell below" })
+  api.nvim_buf_create_user_command(buf, "MarimoDuplicate", function() edits.duplicate(nb, current()) end, { desc = "Duplicate the cell" })
+end
+
 --- Install commands and mappings in the sidebar's scratch buffer.
 ---@param nb marimo.ui.Notebook
 ---@param buf integer Minimap buffer ID.
----@param focus_notebook fun() Move to the previewed cell in the notebook window.
+---@param preview fun(): integer? Reveal the sidebar row and return its notebook window.
 ---@param toggle_dependencies fun() Switch between the overview and the current cell's dependencies.
-function M.minimap(nb, buf, focus_notebook, toggle_dependencies)
+function M.minimap(nb, buf, preview, toggle_dependencies)
   bind_minimap_toggle(nb, buf)
   api.nvim_buf_create_user_command(buf, "MarimoHelp", function()
     help(buf, table.concat({
       "Each row is a cell in notebook order. Use j/k to preview a cell or / to search.",
+      "Use V to select whole cells, or i to edit the source of the cell under the cursor.",
       "● marks a cell that defines a name or has a connection. Other cells use ·.",
       "",
       "In the dependency view, the current cell has a highlighted background.",
@@ -66,8 +137,16 @@ function M.minimap(nb, buf, focus_notebook, toggle_dependencies)
       "Returning to the notebook or a cell editor shows that cell's dependencies.",
     }, "\n"))
   end, { desc = "Show minimap keys and graph symbols" })
-  vim.keymap.set("n", "f", focus_notebook, { buffer = buf, desc = "marimo: Return to the previewed cell" })
-  vim.keymap.set("n", "<CR>", toggle_dependencies, { buffer = buf, desc = "marimo: Toggle the overview and dependency view" })
+  local function map(key, action, desc, mode)
+    vim.keymap.set(mode or "n", key, function()
+      -- A search or counted motion can reach this mapping before CursorMoved.
+      local win = preview()
+      if win then action(win) end
+    end, { buffer = buf, desc = "marimo: " .. desc })
+  end
+  bind_cell_edits(nb, buf, map)
+  map("f", api.nvim_set_current_win, "Return to the previewed cell")
+  map("<CR>", toggle_dependencies, "Toggle the overview and dependency view")
   for _, key in ipairs({ "q", "<Esc>" }) do
     vim.keymap.set("n", key, "<Cmd>MarimoMinimap<CR>", { buffer = buf, desc = "marimo: Close the minimap" })
   end
@@ -156,7 +235,6 @@ function M.notebook(nb)
 
   api.nvim_buf_create_user_command(buf, "MarimoEdit", function() editor.open(nb, current()) end, { desc = "Edit the selected cell" })
   map("<CR>", "<Cmd>MarimoEdit<CR>", "Edit the cell")
-  map("i", function() editor.open(nb, current(), true) end, "Edit the cell in Insert mode")
 
   local function below_last_output() vim.cmd("normal! Gzb") end
   for key, delta in pairs({ j = 1, k = -1, ["]c"] = 1, ["[c"] = -1 }) do
@@ -216,55 +294,7 @@ function M.notebook(nb)
     end, "Extend a linewise selection by cells", "x")
   end
 
-  --- The ids of `count` cells from the current one down.
-  local function counted(count)
-    local ids = {}
-    local _, index = nb:at(vim.fn.line("."))
-    if index then
-      local spans = nb.frame.spans
-      for i = index, math.min(#spans, index + count - 1) do ids[#ids + 1] = spans[i].id end
-    end
-    return ids
-  end
-
-  --- The ids of the cells a Visual selection touches. Ends Visual mode.
-  local function selected()
-    vim.cmd("normal! \27")
-    local first, last = vim.fn.line("'<"), vim.fn.line("'>")
-    local ids = {}
-    for _, span in ipairs(nb.frame and nb.frame.spans or {}) do
-      if span.header <= last and span.bottom >= first then ids[#ids + 1] = span.id end
-    end
-    return ids
-  end
-
-  local function open_new(above)
-    local id = edits.add(nb, current(), above)
-    if id then editor.open(nb, id, true) end
-  end
-  local function move(distance) nb:edit_cells(Msg.invoked_move_cell(current() or "", distance)) end
-
-  map("o", function() open_new(false) end, "Add a cell below and edit it")
-  map("O", function() open_new(true) end, "Add a cell above and edit it")
-  map("dd", function() edits.delete(nb, counted(vim.v.count1), vim.v.register) end, "Delete the cell")
-  map("yy", function() edits.yank(nb, counted(vim.v.count1), vim.v.register) end, "Yank the cell")
-  map("p", function() edits.put(nb, current(), false, vim.v.register, vim.v.count1) end, "Paste cells below")
-  map("P", function() edits.put(nb, current(), true, vim.v.register, vim.v.count1) end, "Paste cells above")
-  map("]e", function() move(vim.v.count1) end, "Move the cell down")
-  map("[e", function() move(-vim.v.count1) end, "Move the cell up")
-  map("u", function() nb:edit_cells(Msg.invoked_undo()) end, "Undo the last change to the cells")
-  map("<C-r>", function() nb:edit_cells(Msg.invoked_redo()) end, "Redo it")
-  map("y", function() edits.yank(nb, selected(), vim.v.register) end, "Yank the selected cells", "x")
-  map("d", function() edits.delete(nb, selected(), vim.v.register) end, "Delete the selected cells", "x")
-
-  local commands = {
-    Add = { "a", "Add a cell below", function() edits.add(nb, current(), false) end },
-    Duplicate = { "d", "Duplicate the cell", function() edits.duplicate(nb, current()) end },
-  }
-  for name, entry in pairs(commands) do
-    api.nvim_buf_create_user_command(buf, "Marimo" .. name, entry[3], { desc = entry[2] })
-    map("<localleader>" .. entry[1], "<Cmd>Marimo" .. name .. "<CR>", entry[2])
-  end
+  bind_cell_edits(nb, buf, map)
 end
 
 --- Keys for a cell buffer, shown in the editor window.
