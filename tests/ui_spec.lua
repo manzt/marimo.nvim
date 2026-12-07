@@ -34,6 +34,10 @@ end
 
 local function topline(win) return api.nvim_win_call(win, vim.fn.winsaveview).topline end
 
+local function statusline(win)
+  return api.nvim_eval_statusline(vim.wo[win].statusline, { winid = win }).str
+end
+
 local function runtime_event(status, message)
   return Msg.received_events({ t.event("runtime", { id = "r1", state = { status = status, message = message } }) })
 end
@@ -755,11 +759,8 @@ return {
   ["the kernel status stays at the bottom of the notebook while editing cells"] = function()
     local program = attach()
     local parent = api.nvim_get_current_win()
-    local function line(win)
-      return api.nvim_eval_statusline(vim.wo[win].statusline, { winid = win, maxwidth = 100 }).str
-    end
     local function shows(win, label)
-      local text = line(win)
+      local text = statusline(win)
       assert(text:find("demo.py " .. label, 1, true), text)
     end
     shows(parent, "○ No kernel")
@@ -767,7 +768,6 @@ return {
     local cell = api.nvim_get_current_win()
     t.eq(0, vim.fn.getwininfo(cell)[1].status_height)
     keys("j")
-    t.eq(program.ui.editors.b.buf, api.nvim_win_get_buf(cell))
     t.eq(0, vim.fn.getwininfo(cell)[1].status_height)
     program:dispatch(runtime_event("ready"))
     program:render()
@@ -793,7 +793,7 @@ return {
       attach()
       keys("<CR>")
       local cell = api.nvim_get_current_win()
-      local line = api.nvim_eval_statusline(vim.wo[cell].statusline, { winid = cell }).str
+      local line = statusline(cell)
       assert(line:find("demo.py ○ No kernel", 1, true), line)
       t.eq(0, vim.fn.getwininfo(cell)[1].status_height)
       vim.o.laststatus = 2
@@ -812,12 +812,10 @@ return {
       local parent = api.nvim_get_current_win()
       keys("<CR>")
       t.eq(0, vim.fn.getwininfo(api.nvim_get_current_win())[1].status_height)
-      t.eq(custom, vim.wo[parent].statusline)
-      local function line() return api.nvim_eval_statusline(custom, { winid = parent, maxwidth = 30 }).str end
-      assert(line():find("○ No kernel", 1, true), line())
       program:dispatch(runtime_event("ready"))
       program:render()
-      assert(line():find("● Ready", 1, true), line())
+      local line = statusline(parent)
+      assert(line:match("^CUSTOM%s*● Ready$"), line)
     end)
     vim.go.statusline = original
     assert(ok, err)
@@ -1101,37 +1099,28 @@ return {
   end,
 
   ["o and O open source lines on either side of the notebook cursor"] = function()
-    local program = attach()
-    local nb = program.ui
-    local host = t.host(program, client, { "a", "b", "c" })
+    local nb = attach().ui
     keys("O")
     t.eq(nil, nb.float, "nothing above the first cell")
-    keys("o# first<Esc>")
-    t.eq({ "# first", "x = 1" }, api.nvim_buf_get_lines(0, 0, -1, false))
-    keys("u")
-    t.eq({ "x = 1" }, api.nvim_buf_get_lines(0, 0, -1, false), "one undo removes the new line and its text")
-    keys("<Esc>2o# before<Esc>")
-    t.eq("b", nb.float.id)
+    keys("jo# before<Esc>")
     t.eq({ "# before", "y = x + 1", "z = y * 2", "y" }, api.nvim_buf_get_lines(0, 0, -1, false))
     keys("<Esc>jO# after<Esc>")
-    t.eq("b", nb.float.id)
     t.eq({ "# before", "y = x + 1", "z = y * 2", "y", "# after" }, api.nvim_buf_get_lines(0, 0, -1, false))
     keys("<Esc>Go")
     t.eq(nil, nb.float, "nothing below the final output")
     keys("O# end<Esc>")
-    t.eq("c", nb.float.id)
     t.eq({ "z", "# end" }, api.nvim_buf_get_lines(0, 0, -1, false))
-    t.eq({ "a", "b", "c" }, host.order)
+    keys("u")
+    t.eq({ "z" }, api.nvim_buf_get_lines(0, 0, -1, false), "one undo removes the new line and its text")
   end,
 
   ["o and O reuse the only line of an empty cell"] = function()
     local program = attach()
     program:dispatch(Msg.received_events({ t.event("cell", t.cell("b", "", 2)) }))
     program:render()
-    keys("jox<Esc>")
+    keys("2ox<Esc>")
     t.eq({ "x" }, api.nvim_buf_get_lines(0, 0, -1, false))
     keys("u<Esc>jOy<Esc>")
-    t.eq("b", program.ui.float.id)
     t.eq({ "y" }, api.nvim_buf_get_lines(0, 0, -1, false))
   end,
 

@@ -332,19 +332,20 @@ function M.notebook(nb, group)
   api.nvim_buf_create_user_command(buf, "MarimoEdit", function() editor.open(nb, current()) end, { desc = "Edit the selected cell" })
   map("<CR>", "<Cmd>MarimoEdit<CR>", "Edit the cell")
 
-  local function cell_index()
+  local function target_index(offset)
     local row = vim.fn.line(".")
     local _, index = nb:at(row)
-    if index and row == vim.fn.line("$") then return #nb.frame.spans + 1 end
-    return index
+    if row == vim.fn.line("$") then
+      if offset >= 0 then return end
+      offset = offset + 1 -- one step up from below the final output reaches the last cell
+    end
+    return index and index + offset
   end
 
   local function open_line(below)
-    local index = cell_index()
-    if not index then return end
-    local target = below and index + vim.v.count1 - 1 or index - vim.v.count1
-    local span = nb.frame.spans[target]
-    local win = span and editor.open(nb, span.id)
+    local target = target_index(below and vim.v.count1 - 1 or -vim.v.count1)
+    local id = target and nb.frame.order[target]
+    local win = id and editor.open(nb, id)
     if not win then return end
     local last = api.nvim_buf_line_count(0)
     if last == 1 and api.nvim_get_current_line() == "" then return vim.cmd.startinsert() end
@@ -358,14 +359,11 @@ function M.notebook(nb, group)
   local function below_last_output() vim.cmd("normal! Gzb") end
   for key, delta in pairs({ j = 1, k = -1, ["]c"] = 1, ["[c"] = -1 }) do
     map(key, function()
-      local index = cell_index()
-      if not index then return end
-      local spans = nb.frame.spans
-      if index > #spans and delta > 0 then return end
-      local target = index + delta * vim.v.count1
-      if key == "j" and target > #spans then return below_last_output() end
-      local id = spans[math.max(1, math.min(target, #spans))].id
-      nb:select(id, api.nvim_get_current_win())
+      local target = target_index(delta * vim.v.count1)
+      if not target then return end
+      local order = nb.frame.order
+      if key == "j" and target > #order then return below_last_output() end
+      nb:select(order[math.max(1, math.min(target, #order))], api.nvim_get_current_win())
     end, "Select a cell")
   end
   vim.keymap.set("n", "<Down>", "j", { buffer = buf, remap = true, desc = "marimo: Next cell or output line (j)" })
