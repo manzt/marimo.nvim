@@ -9,11 +9,15 @@ local format = stock:gsub("%%f", function()
   return "%{b:marimo_notebook_name}%( %{get(b:, 'marimo_kernel_status', '')}%)"
 end, 1)
 
---- Use the notebook format in windows that inherit Neovim's default.
+--- A focused float supplies the global statusline when 'laststatus' is 3.
 ---@param win integer
 function M.show(win)
   local wo = vim.wo[win][0]
-  if wo.statusline == "" and vim.go.statusline == stock then wo.statusline = format end
+  if api.nvim_win_get_config(win).relative ~= "" and vim.o.laststatus ~= 3 then
+    wo.statusline = ""
+  elseif wo.statusline == "" and vim.go.statusline == stock then
+    wo.statusline = format
+  end
 end
 
 ---@param buf integer Notebook or cell buffer.

@@ -34,6 +34,10 @@ end
 
 local function topline(win) return api.nvim_win_call(win, vim.fn.winsaveview).topline end
 
+local function statusline(win)
+  return api.nvim_eval_statusline(vim.wo[win].statusline, { winid = win }).str
+end
+
 local function runtime_event(status, message)
   return Msg.received_events({ t.event("runtime", { id = "r1", state = { status = status, message = message } }) })
 end
@@ -752,31 +756,28 @@ return {
     assert(ok, err)
   end,
 
-  ["the stock statusline follows the kernel in the notebook and cell editor"] = function()
+  ["the kernel status stays at the bottom of the notebook while editing cells"] = function()
     local program = attach()
     local parent = api.nvim_get_current_win()
-    local function line(win)
-      return api.nvim_eval_statusline(vim.wo[win].statusline, { winid = win, maxwidth = 100 }).str
-    end
     local function shows(win, label)
-      local text = line(win)
+      local text = statusline(win)
       assert(text:find("demo.py " .. label, 1, true), text)
     end
     shows(parent, "○ No kernel")
     keys("<CR>")
     local cell = api.nvim_get_current_win()
-    shows(cell, "○ No kernel")
+    t.eq(0, vim.fn.getwininfo(cell)[1].status_height)
+    keys("j")
+    t.eq(0, vim.fn.getwininfo(cell)[1].status_height)
     program:dispatch(runtime_event("ready"))
     program:render()
     shows(parent, "● Ready")
-    shows(cell, "● Ready")
     program:dispatch(Msg.received_events({ t.event("runtime", { id = "r1", state = { status = "ended", outcome = { kind = "stopped" } } }) }))
     program:render()
-    shows(cell, "○ No kernel")
+    shows(parent, "○ No kernel")
     program:dispatch(Msg.lost_connection())
     program:render()
     shows(parent, "… Reconnecting")
-    shows(cell, "… Reconnecting")
     keys("<Esc>")
     vim.cmd("split")
     shows(api.nvim_get_current_win(), "… Reconnecting")
@@ -785,19 +786,36 @@ return {
     shows(parent, "… Reconnecting")
   end,
 
+  ["a focused cell supplies the global statusline without adding a row"] = function()
+    local original = vim.o.laststatus
+    local ok, err = pcall(function()
+      vim.o.laststatus = 3
+      attach()
+      keys("<CR>")
+      local cell = api.nvim_get_current_win()
+      local line = statusline(cell)
+      assert(line:find("demo.py ○ No kernel", 1, true), line)
+      t.eq(0, vim.fn.getwininfo(cell)[1].status_height)
+      vim.o.laststatus = 2
+      t.eq(0, vim.fn.getwininfo(cell)[1].status_height)
+    end)
+    vim.o.laststatus = original
+    assert(ok, err)
+  end,
+
   ["a custom statusline can display the kernel state with its own layout"] = function()
     local original = vim.go.statusline
     local custom = "CUSTOM%=%{get(b:, 'marimo_kernel_status', '')}"
     vim.go.statusline = custom
     local ok, err = pcall(function()
       local program = attach()
+      local parent = api.nvim_get_current_win()
       keys("<CR>")
-      t.eq(custom, vim.wo.statusline)
-      local function line() return api.nvim_eval_statusline(vim.wo.statusline, { maxwidth = 30 }).str end
-      assert(line():find("○ No kernel", 1, true), line())
+      t.eq(0, vim.fn.getwininfo(api.nvim_get_current_win())[1].status_height)
       program:dispatch(runtime_event("ready"))
       program:render()
-      assert(line():find("● Ready", 1, true), line())
+      local line = statusline(parent)
+      assert(line:match("^CUSTOM%s*● Ready$"), line)
     end)
     vim.go.statusline = original
     assert(ok, err)
@@ -1080,19 +1098,30 @@ return {
     t.eq(id, host.order[3])
   end,
 
-  ["o and O edit existing neighbors and stop at the notebook edges"] = function()
-    local program = attach()
-    local nb = program.ui
-    local host = t.host(program, client, { "a", "b", "c" })
+  ["o and O open source lines on either side of the notebook cursor"] = function()
+    local nb = attach().ui
     keys("O")
     t.eq(nil, nb.float, "nothing above the first cell")
-    keys("2omark<Esc>")
-    t.eq({ "c", "markz" }, { nb.float.id, api.nvim_get_current_line() })
-    keys("<Esc>o")
-    t.eq(nil, nb.float, "nothing below the last cell")
-    keys("Omark<Esc>")
-    t.eq({ "b", "marky = x + 1" }, { nb.float.id, api.nvim_get_current_line() })
-    t.eq({ "a", "b", "c" }, host.order)
+    keys("jo# before<Esc>")
+    t.eq({ "# before", "y = x + 1", "z = y * 2", "y" }, api.nvim_buf_get_lines(0, 0, -1, false))
+    keys("<Esc>jO# after<Esc>")
+    t.eq({ "# before", "y = x + 1", "z = y * 2", "y", "# after" }, api.nvim_buf_get_lines(0, 0, -1, false))
+    keys("<Esc>Go")
+    t.eq(nil, nb.float, "nothing below the final output")
+    keys("O# end<Esc>")
+    t.eq({ "z", "# end" }, api.nvim_buf_get_lines(0, 0, -1, false))
+    keys("u")
+    t.eq({ "z" }, api.nvim_buf_get_lines(0, 0, -1, false), "one undo removes the new line and its text")
+  end,
+
+  ["o and O reuse the only line of an empty cell"] = function()
+    local program = attach()
+    program:dispatch(Msg.received_events({ t.event("cell", t.cell("b", "", 2)) }))
+    program:render()
+    keys("2ox<Esc>")
+    t.eq({ "x" }, api.nvim_buf_get_lines(0, 0, -1, false))
+    keys("u<Esc>jOy<Esc>")
+    t.eq({ "y" }, api.nvim_buf_get_lines(0, 0, -1, false))
   end,
 
   ["a minimap search and Visual move reorder cells before opening a new cell for typing"] = function()
