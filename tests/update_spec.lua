@@ -405,6 +405,15 @@ return {
     end
   end,
 
+  ["cancel requires a target run and permission from a live host"] = function()
+    local model = t.live()
+    t.eq("No queued or running work to cancel for this cell", update(model, Msg.invoked_cancel())[1].text)
+    model.ops["runtime.cancel"] = nil
+    t.eq("Host has not granted runtime.cancel", update(model, Msg.invoked_cancel("run-b"))[1].text)
+    update(model, Msg.lost_connection())
+    t.eq("Waiting for the notebook", update(model, Msg.invoked_cancel("run-b"))[1].text)
+  end,
+
   ["stop and restart cancel queued work and ignore replies from the previous kernel"] = function()
     for _, op in ipairs({ "runtime.stop", "runtime.restart" }) do
       local model = t.live()

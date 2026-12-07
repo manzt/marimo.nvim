@@ -262,6 +262,14 @@ function M.invoked_stale_list() return { type = "invoked_stale_list" } end
 ---@return marimo.Msg.InvokedInterrupt
 function M.invoked_interrupt() return { type = "invoked_interrupt" } end
 
+---@class marimo.Msg.InvokedCancel
+---@field type "invoked_cancel"
+---@field run_id? marimo.protocol.RunId The run shown for the selected cell when the command was invoked.
+
+---@param run_id? marimo.protocol.RunId
+---@return marimo.Msg.InvokedCancel
+function M.invoked_cancel(run_id) return { type = "invoked_cancel", run_id = run_id } end
+
 ---@alias marimo.RuntimeOperation "runtime.start"|"runtime.restart"|"runtime.stop"
 
 ---@class marimo.Msg.InvokedRuntime The user requested a change to this notebook's runtime.
@@ -442,6 +450,7 @@ end
 ---| marimo.Msg.InvokedRunAll
 ---| marimo.Msg.InvokedStaleList
 ---| marimo.Msg.InvokedInterrupt
+---| marimo.Msg.InvokedCancel
 ---| marimo.Msg.InvokedRuntime
 ---| marimo.Msg.InvokedInsert
 ---| marimo.Msg.InvokedDuplicateCell

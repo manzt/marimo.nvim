@@ -391,6 +391,13 @@ function handlers.invoked_interrupt(model)
   return not_granted(model, "runtime.interrupt") or { Cmd.request("runtime.interrupt", Msg.got_reply) }
 end
 
+function handlers.invoked_cancel(model, msg)
+  local refusal = not_ready(model) or not_granted(model, "runtime.cancel")
+  if refusal then return refusal end
+  if not msg.run_id then return { Cmd.notify("No queued or running work to cancel for this cell") } end
+  return { Cmd.request("runtime.cancel", Msg.got_reply, { params = { run_id = msg.run_id } }) }
+end
+
 function handlers.invoked_runtime(model, msg)
   local refusal = not_ready(model) or not_granted(model, msg.op)
   if refusal then return refusal end

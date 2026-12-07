@@ -118,6 +118,11 @@ end
 ---@param cells fun(first: integer, last: integer): string[] The cells on these lines of `buf`.
 ---@param modes string[] Modes for the keys, besides Visual.
 local function bind_run(nb, buf, current, cells, modes)
+  api.nvim_buf_create_user_command(buf, "MarimoCancel", function()
+    local id = current()
+    local cell = id and nb.frame and nb.frame.cells[id]
+    nb.program:dispatch(Msg.invoked_cancel(cell and cell.pending_run_id))
+  end, { desc = "Cancel the run for the selected cell" })
   for name, advance in pairs({ Run = false, RunNext = true }) do
     local cmd, desc = "Marimo" .. name, advance and "Run cells and advance" or "Run cells"
     api.nvim_buf_create_user_command(buf, cmd, function(args)
