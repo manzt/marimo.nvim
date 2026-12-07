@@ -20,6 +20,8 @@ local installed = false
 function M.install()
   if installed then return end
   installed = true
+  -- TODO: Drop this wrapper once the oldest supported Neovim can show a
+  -- bordered, multiline popup at the cursor in a one-line cell.
   local make = vim.lsp.util.make_floating_popup_options
   ---@diagnostic disable-next-line: duplicate-set-field
   vim.lsp.util.make_floating_popup_options = function(width, height, opts)
