@@ -41,7 +41,7 @@ end
 M.terminal = {
   --- Send a PNG, without showing it.
   ---@param id integer
-  ---@param png string Base64, as the host sent it.
+  ---@param png string Base64 PNG.
   transmit = function(id, png)
     local size = 4096
     for at = 1, #png, size do
@@ -115,6 +115,11 @@ end
 ---@return boolean
 function M.enabled() return M.supported == true and require("marimo.config").options.inline_images end
 
+M.formats = { ["image/png"] = "png", ["image/jpeg"] = "jpeg", ["image/webp"] = "webp" }
+
+---@type table<marimo.protocol.Media, string|boolean> Base64 PNG, true while converting, false on failure.
+local converted = setmetatable({}, { __mode = "k" })
+
 ---@class marimo.Picture
 ---@field png string Base64 PNG bytes.
 ---@field width integer Width in pixels.
@@ -129,12 +134,29 @@ function M.enabled() return M.supported == true and require("marimo.config").opt
 --- image's shape, since only it knows how big a cell is in pixels. The height
 --- is capped so the scaled width stays within `width` columns, assuming a
 --- cell is at least 0.4 times as wide as it is tall.
----@param png string Base64 PNG.
+---@param part marimo.protocol.Media
 ---@param width integer Columns available.
 ---@param offset integer Number of output rows before the image.
----@return marimo.Picture? picture Nil if the data is not a PNG.
-function M.picture(png, width, offset)
-  png = png:gsub("^data:image/png;base64,", "")
+---@param redraw fun()
+---@return marimo.Picture?
+---@return boolean? pending
+function M.picture(part, width, offset, redraw)
+  if not M.enabled() then return end
+  local mime = part.mimetype
+  local png = converted[part]
+  if mime == "image/png" then
+    png = part.data:gsub("^data:image/png;base64,", "")
+  elseif png == nil then
+    png = vim.fn.executable("magick") == 1 and pcall(function()
+      local bytes = vim.base64.decode((part.data:gsub("^data:" .. mime .. ";base64,", "")))
+      vim.system({ "magick", M.formats[mime] .. ":-[0]", "-auto-orient", "png32:-" }, { stdin = bytes }, vim.schedule_wrap(function(result)
+        converted[part] = result.code == 0 and vim.base64.encode(result.stdout) or false
+        redraw()
+      end))
+    end)
+    converted[part] = png
+  end
+  if type(png) ~= "string" then return nil, png end
   local ok, head = pcall(vim.base64.decode, png:sub(1, 32)) -- the first 24 bytes hold the size
   if not ok or head:sub(2, 4) ~= "PNG" or #head < 24 then return end
   local function int(at)

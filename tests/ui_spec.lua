@@ -561,6 +561,49 @@ return {
     t.eq({ "  ‹image›  :MarimoOpen" }, api.nvim_buf_get_lines(nb.buf, bottom, bottom + 1, false))
   end,
 
+  ["image conversion follows bundle preference and reuses the result on redraw"] = function()
+    local images = require("marimo.ui.images")
+    local system, executable, supported = vim.system, vim.fn.executable, images.supported
+    local inputs, installed, png = {}, true, t.png(20, 8)
+    images.supported = true
+    vim.fn.executable = function(cmd)
+      if cmd == "magick" then return installed and 1 or 0 end
+      return executable(cmd)
+    end
+    vim.system = function(cmd, opts, done)
+      if cmd[1] ~= "magick" then return system(cmd, opts, done) end
+      inputs[#inputs + 1] = opts.stdin
+      done(opts.stdin == "jpeg" and { code = 1 } or { code = 0, stdout = vim.base64.decode(png) })
+    end
+    local ok, err = pcall(function()
+      local program = attach()
+      local nb = program.ui
+      local bundle = { ["image/jpeg"] = vim.base64.encode("jpeg"), ["image/webp"] = "data:image/webp;base64," .. vim.base64.encode("webp"), ["text/plain"] = "plot" }
+      local function show()
+        program:dispatch(Msg.received_events(t.result("a", "x = 1", { mimetype = "application/vnd.marimo+mimebundle", data = vim.json.encode(bundle) })))
+        program:render()
+      end
+      show()
+      program:render()
+      t.eq({ "jpeg" }, inputs, "only the preferred conversion starts while it is pending")
+      assert(vim.wait(1000, function() return #nb.frame.by_id.a.output.pictures == 1 end))
+      program:render()
+      t.eq(png, nb.frame.by_id.a.output.pictures[1].png)
+
+      bundle["image/png"] = png
+      show()
+      t.eq(png, nb.frame.by_id.a.output.pictures[1].png)
+
+      installed, bundle["image/png"] = false, nil
+      show()
+      local span = nb.frame.by_id.a
+      t.eq({ "  plot" }, api.nvim_buf_get_lines(nb.buf, span.bottom, span.last - 1, false))
+      t.eq({ "jpeg", "webp" }, inputs, "redraws, native PNG, and missing magick need no further conversions")
+    end)
+    vim.system, vim.fn.executable, images.supported = system, executable, supported
+    assert(ok, err)
+  end,
+
   ["a notebook can be attached again after its buffer was wiped as the only buffer"] = function()
     local first = attach()
     keys("<CR>") -- with the cell editor open

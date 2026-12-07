@@ -90,6 +90,7 @@ local edges = api.nvim_create_namespace("marimo-cell-frames")
 
 ---@class marimo.ui.Notebook
 ---@field program marimo.Program
+---@field redraw fun() Schedule a frame when terminal capabilities or image data become available.
 ---@field buf integer
 ---@field uri string
 ---@field frame? marimo.Frame The frame the buffer currently shows.
@@ -576,13 +577,14 @@ end
 --- scrolled, or copied with ordinary buffer operations.
 ---@param view marimo.NotebookView
 ---@param width integer
+---@param redraw fun()
 ---@return marimo.Frame
-local function frame_for(view, width)
+local function frame_for(view, width, redraw)
   local lines, spans, by_id, framed_rows = {}, {}, {}, {}
   local longest_cell = 0
   for _, id in ipairs(view.order) do
     local cell = view.cells[id]
-    local span = { id = id, lines = cell.lines, header = #lines + 1, first = #lines + 2, output = output.layout(cell, width) }
+    local span = { id = id, lines = cell.lines, header = #lines + 1, first = #lines + 2, output = output.layout(cell, width, redraw) }
     lines[#lines + 1] = ""
     vim.list_extend(lines, cell.lines)
     span.bottom = #lines + 1
@@ -611,7 +613,7 @@ end
 function Notebook:draw(view)
   -- Drawing into an unloaded buffer would load it again as a plain one.
   if not api.nvim_buf_is_loaded(self.buf) then return end
-  local frame = frame_for(view, self:width())
+  local frame = frame_for(view, self:width(), self.redraw)
   self:layout(frame)
   self.frame = frame
   self.selected = self:current()
@@ -695,6 +697,7 @@ function M.create(program)
   local buf = uri.buffer(name .. "/notebook") or api.nvim_create_buf(true, true)
   local self = setmetatable({
     program = program,
+    redraw = function() program:schedule_render() end,
     buf = buf,
     uri = name,
     diagnosed = {},
@@ -717,8 +720,7 @@ function M.create(program)
   vim.bo[buf].syntax = "python"
   api.nvim_set_current_buf(buf)
   self:fold(api.nvim_get_current_win())
-  -- Until the terminal says it draws images, cells only note that one is there.
-  images.detect(function() program:schedule_render() end)
+  images.detect(self.redraw)
 
   local function on(event, callback) api.nvim_create_autocmd(event, { group = group, buffer = buf, callback = callback }) end
   on("Syntax", function() if self.frame then output_syntax(buf, self.frame.spans) end end)

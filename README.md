@@ -20,6 +20,10 @@ A Neovim client for the [marimo host protocol](https://github.com/marimo-team/ma
 
 Requires Neovim 0.12+ and marimo 0.26+. Inline images need a terminal that
 supports the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/).
+PNG works directly. To display JPEG and WebP, install ImageMagick 7 on the
+machine running Neovim so `magick` is on its PATH. Animated WebP shows its
+first frame. When an image can't be displayed, the notebook tries the next
+representation in the MIME bundle.
 
 ```lua
 -- lazy.nvim
@@ -90,7 +94,7 @@ Override any of these defaults with `setup`.
 require("marimo").setup({
   host = { cmd = { "uvx", "marimo@latest", "edit", "--sandbox", "--headless" } },
   live_edit = true,     -- send edits as you type
-  inline_images = true, -- show PNG output in terminals with Kitty graphics
+  inline_images = true, -- show images in terminals with Kitty graphics
 })
 ```
 
