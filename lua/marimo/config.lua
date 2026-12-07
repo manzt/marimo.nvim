@@ -5,7 +5,7 @@ local M = {}
 ---@class marimo.Config
 ---@field host marimo.Config.Host
 ---@field live_edit boolean Send edits as they are made, not only on write or run.
----@field inline_images boolean Draw images under their cells in supported terminals.
+---@field inline_images boolean Display images below their cells in terminals with Kitty graphics support. Defaults to true.
 ---@field language_servers table<string, marimo.Config.Server>|false What is particular to each Python language server, by the name of its config; false gives cells to none. A server not named here is used as it is.
 ---@field decisions table<string, string> Answers to choices a host poses when starting a runtime, by decision id.
 

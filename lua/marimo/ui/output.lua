@@ -8,19 +8,22 @@ local traceback = require("marimo.lib.traceback")
 local M = {}
 
 ---@class marimo.ui.OutputLayout
----@field rows marimo.Chunk[][]
----@field pictures marimo.Picture[]
+---@field rows marimo.Chunk[][] Buffer rows, including the blank rows reserved for images.
+---@field pictures marimo.Picture[] Images in display order, each with a zero-based offset into `rows`.
 
 ---@param layout marimo.ui.OutputLayout
-local function append_media(layout, item, width, redraw)
+---@param item marimo.protocol.Media
+---@param width integer
+---@param request_redraw fun()
+local function append_media(layout, item, width, request_redraw)
   local rows, pictures = layout.rows, layout.pictures
-  local text, prose
-  for _, rep in ipairs(media.representations(item)) do
-    if not images.formats[rep.mimetype] then
-      text, prose = media.text(rep)
+  local text, markdown_source
+  for _, representation in ipairs(media.representations(item)) do
+    if not images.supports_format(representation.mimetype) then
+      text, markdown_source = media.text(representation)
       break
     end
-    local picture, pending = images.picture(rep, width - 2, #rows, redraw)
+    local picture, pending = images.picture(representation, width - 2, #rows, request_redraw)
     if picture then
       pictures[#pictures + 1] = picture
       for _ = 1, picture.rows do rows[#rows + 1] = { { "", "Normal" } } end
@@ -30,8 +33,8 @@ local function append_media(layout, item, width, redraw)
   end
   if not text then
     rows[#rows + 1] = { { "  ‹image›  :MarimoOpen", "Comment" } }
-  elseif prose then
-    for _, chunks in ipairs(markdown.rows(prose, width)) do
+  elseif markdown_source then
+    for _, chunks in ipairs(markdown.rows(markdown_source, width)) do
       rows[#rows + 1] = vim.list_extend({ { "  ", "Normal" } }, chunks)
     end
   elseif text ~= "" then
@@ -41,11 +44,13 @@ local function append_media(layout, item, width, redraw)
   end
 end
 
+--- Lay out a cell's outputs in display order. For each MIME bundle, use the
+--- first representation the notebook can display.
 ---@param cell marimo.CellView
 ---@param width integer Available screen columns.
----@param redraw fun()
+---@param request_redraw fun() Schedule a fresh layout after an image conversion finishes.
 ---@return marimo.ui.OutputLayout
-function M.layout(cell, width, redraw)
+function M.layout(cell, width, request_redraw)
   local layout = { rows = {}, pictures = {} }
   local rows = layout.rows
   for _, item in ipairs(cell.outputs) do
@@ -54,7 +59,7 @@ function M.layout(cell, width, redraw)
         rows[#rows + 1] = vim.list_extend({ { "  ", "Normal" } }, chunks)
       end
     else
-      append_media(layout, item.media, width, redraw)
+      append_media(layout, item.media, width, request_redraw)
     end
   end
   if cell.input then

@@ -1,12 +1,11 @@
--- Draw a cell's PNG output using the Kitty graphics protocol.
+-- Display cell images using the Kitty graphics protocol.
 --
 -- The notebook reserves blank rows below the cell. The terminal places the
 -- image at screen coordinates, so scrolling can change both its position and
 -- how much of it fits in the window.
 --
 -- A hover or other popup can cover those rows. While it overlaps the output,
--- `sync` removes the image. When the area is clear, it sends the PNG again
--- from the cell's existing output.
+-- `sync` removes the image. When the area is clear, it sends the same PNG again.
 
 local api = vim.api
 
@@ -41,7 +40,7 @@ end
 M.terminal = {
   --- Send a PNG, without showing it.
   ---@param id integer
-  ---@param png string Base64 PNG.
+  ---@param png string Base64-encoded PNG data.
   transmit = function(id, png)
     local size = 4096
     for at = 1, #png, size do
@@ -112,13 +111,19 @@ function M.detect(done)
   vim.defer_fn(function() answer(false) end, 1000)
 end
 
+--- Whether the terminal supports inline images and the user has enabled them.
 ---@return boolean
 function M.enabled() return M.supported == true and require("marimo.config").options.inline_images end
 
-M.formats = { ["image/png"] = "png", ["image/jpeg"] = "jpeg", ["image/webp"] = "webp" }
+local formats = { ["image/png"] = "png", ["image/jpeg"] = "jpeg", ["image/webp"] = "webp" }
 
----@type table<marimo.protocol.Media, string|boolean> Base64 PNG, true while converting, false on failure.
-local converted = setmetatable({}, { __mode = "k" })
+--- Whether the renderer recognizes this MIME type, regardless of terminal support or installed tools.
+---@param mime_type string
+---@return boolean
+function M.supports_format(mime_type) return formats[mime_type] ~= nil end
+
+---@type table<marimo.protocol.Media, string|boolean> A base64 PNG on success, true while converting, or false if conversion is unavailable or failed.
+local conversion_cache = setmetatable({}, { __mode = "k" })
 
 ---@class marimo.Picture
 ---@field png string Base64 PNG bytes.
@@ -127,34 +132,33 @@ local converted = setmetatable({}, { __mode = "k" })
 ---@field rows integer Height in terminal rows.
 ---@field offset integer Number of output rows before the image.
 
---- How a PNG should sit under its cell: the rows to give it, and its size
---- in pixels.
+--- Prepare an image and size it for the notebook. PNG data is read directly.
+--- JPEG and WebP convert in the background once per media record.
 ---
---- Only the height is chosen here; the terminal scales the width to keep the
---- image's shape, since only it knows how big a cell is in pixels. The height
---- is capped so the scaled width stays within `width` columns, assuming a
---- cell is at least 0.4 times as wide as it is tall.
----@param part marimo.protocol.Media
----@param width integer Columns available.
+--- If conversion is pending, try the same image again on the next redraw.
+--- If there is no picture and no conversion pending, try the next format.
+---@param media marimo.protocol.Media An image recognized by `supports_format`, with base64 data or a base64 data URL.
+---@param width integer Available width in terminal columns.
 ---@param offset integer Number of output rows before the image.
----@param redraw fun()
----@return marimo.Picture?
----@return boolean? pending
-function M.picture(part, width, offset, redraw)
+---@param request_redraw fun() The call that starts conversion schedules this callback on completion, including on failure.
+---@return marimo.Picture? picture Image data, pixel dimensions, and reserved rows.
+---@return boolean? pending True while conversion is running.
+function M.picture(media, width, offset, request_redraw)
   if not M.enabled() then return end
-  local mime = part.mimetype
-  local png = converted[part]
-  if mime == "image/png" then
-    png = part.data:gsub("^data:image/png;base64,", "")
+  local format = formats[media.mimetype]
+  local png = conversion_cache[media]
+  if format == "png" then
+    png = media.data:gsub("^data:image/png;base64,", "")
   elseif png == nil then
     png = vim.fn.executable("magick") == 1 and pcall(function()
-      local bytes = vim.base64.decode((part.data:gsub("^data:" .. mime .. ";base64,", "")))
-      vim.system({ "magick", M.formats[mime] .. ":-[0]", "-auto-orient", "png32:-" }, { stdin = bytes }, vim.schedule_wrap(function(result)
-        converted[part] = result.code == 0 and vim.base64.encode(result.stdout) or false
-        redraw()
+      local bytes = vim.base64.decode((media.data:gsub("^data:" .. media.mimetype .. ";base64,", "")))
+      -- Read the first frame so an animated WebP produces a single PNG.
+      vim.system({ "magick", format .. ":-[0]", "-auto-orient", "png32:-" }, { stdin = bytes }, vim.schedule_wrap(function(result)
+        conversion_cache[media] = result.code == 0 and vim.base64.encode(result.stdout) or false
+        request_redraw()
       end))
     end)
-    converted[part] = png
+    conversion_cache[media] = png
   end
   if type(png) ~= "string" then return nil, png end
   local ok, head = pcall(vim.base64.decode, png:sub(1, 32)) -- the first 24 bytes hold the size
@@ -165,6 +169,8 @@ function M.picture(part, width, offset, redraw)
   end
   local w, h = int(17), int(21)
   if w == 0 or h == 0 then return end
+  -- The terminal preserves the aspect ratio. Estimate the height that fits
+  -- the available width using a terminal cell 0.4 times as wide as it is tall.
   local rows = math.max(1, math.min(14, math.floor(width * 0.4 * h / w)))
   return { png = png, rows = rows, width = w, height = h, offset = offset }
 end
