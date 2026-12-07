@@ -1,50 +1,52 @@
--- Choose a display representation for host media. Unknown MIME types keep
--- their payload and use the type name as a text fallback.
+-- Read the formats in a cell output and prepare text for display.
 
 local html = require("marimo.lib.html")
 
 local M = {}
 
----@class marimo.Representation : marimo.protocol.Media The selected MIME representation and its text fallback.
----@field text string
----@field markdown? string Present when the output is prose.
+local preferred_types = { "text/markdown", "image/png", "image/jpeg", "image/webp", "text/plain", "text/html" }
 
---- Projecting HTML is the costly step, so remember it per media record.
-local cache = setmetatable({}, { __mode = "k" })
+---@type table<marimo.protocol.Media, marimo.protocol.Media[]>
+local bundle_cache = setmetatable({}, { __mode = "k" })
 
---- Representations to try, best first, when a bundle offers several.
-local preferred = { "text/markdown", "image/png", "text/plain", "text/html" }
-
---- Select a representation from a MIME bundle and prepare its text fallback.
+--- Return the formats to try for one output. A bundle prefers Markdown, PNG,
+--- JPEG, WebP, plain text, then HTML. If the output uses a single format or
+--- the bundle has no recognized entries, return the original record in a list.
+--- Bundle entries retain their identity so redraws can reuse converted images.
 ---@param media marimo.protocol.Media
----@return marimo.Representation
-function M.project(media)
-  if cache[media] then return cache[media] end
-  local mime, data = media.mimetype, media.data
-  if mime == "application/vnd.marimo+mimebundle" then
-    local ok, bundle = pcall(vim.json.decode, data)
+---@return marimo.protocol.Media[]
+function M.representations(media)
+  if media.mimetype ~= "application/vnd.marimo+mimebundle" then return { media } end
+  local parts = bundle_cache[media]
+  if not parts then
+    parts = {}
+    local ok, bundle = pcall(vim.json.decode, media.data)
     if ok and type(bundle) == "table" then
-      for _, kind in ipairs(preferred) do
-        if type(bundle[kind]) == "string" then
-          mime, data = kind, bundle[kind]
-          break
-        end
+      for _, mime_type in ipairs(preferred_types) do
+        local data = bundle[mime_type]
+        if type(data) == "string" then parts[#parts + 1] = { mimetype = mime_type, data = data } end
       end
     end
+    bundle_cache[media] = parts
   end
-  local shown = { mimetype = mime, data = data, text = "‹" .. mime .. "›" } ---@type marimo.Representation
-  if mime == "text/html" or mime == "text/markdown" then
-    local prose = html.project(mime, data)
-    shown.text, shown.markdown = prose.text, prose.markdown
-  elseif mime:find("vegalite", 1, true) or mime:find("vega", 1, true) then
-    shown.text = "‹Vega-Lite chart›"
-  elseif mime == "text/plain" then
-    shown.text = data
-  elseif vim.startswith(mime, "text/") or mime == "application/json" then
-    shown.text = data
+  return #parts > 0 and parts or { media }
+end
+
+local text_cache = setmetatable({}, { __mode = "k" })
+
+--- Read one representation as text.
+---@param media marimo.protocol.Media
+---@return string text Plain text for display, or a label for an unsupported format.
+---@return string? markdown Source for the Markdown renderer, when available.
+function M.text(media)
+  local mime_type, data = media.mimetype, media.data
+  if mime_type == "text/html" or mime_type == "text/markdown" then
+    if not text_cache[media] then text_cache[media] = html.project(mime_type, data) end
+    return text_cache[media].text, text_cache[media].markdown
   end
-  cache[media] = shown
-  return shown
+  if mime_type:find("vega", 1, true) then return "‹Vega-Lite chart›" end
+  if vim.startswith(mime_type, "text/") or mime_type == "application/json" then return data end
+  return "‹" .. mime_type .. "›"
 end
 
 return M

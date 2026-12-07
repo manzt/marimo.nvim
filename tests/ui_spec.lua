@@ -561,6 +561,56 @@ return {
     t.eq({ "  ‹image›  :MarimoOpen" }, api.nvim_buf_get_lines(nb.buf, bottom, bottom + 1, false))
   end,
 
+  ["a MIME bundle tries JPEG before WebP and reuses the converted image on redraw"] = function()
+    local images = require("marimo.ui.images")
+    local system, executable, supported = vim.system, vim.fn.executable, images.supported
+    local conversion_inputs = {}
+    local has_magick = true
+    local png = t.png(20, 8)
+    images.supported = true
+    vim.fn.executable = function(cmd)
+      if cmd == "magick" then return has_magick and 1 or 0 end
+      return executable(cmd)
+    end
+    vim.system = function(cmd, opts, on_exit)
+      if cmd[1] ~= "magick" then return system(cmd, opts, on_exit) end
+      conversion_inputs[#conversion_inputs + 1] = opts.stdin
+      on_exit(opts.stdin == "jpeg" and { code = 1 } or { code = 0, stdout = vim.base64.decode(png) })
+    end
+    local ok, err = pcall(function()
+      local program = attach()
+      local nb = program.ui
+      local bundle = {
+        ["image/jpeg"] = vim.base64.encode("jpeg"),
+        ["image/webp"] = "data:image/webp;base64," .. vim.base64.encode("webp"),
+        ["text/plain"] = "plot",
+      }
+      local function show_bundle()
+        local media = { mimetype = "application/vnd.marimo+mimebundle", data = vim.json.encode(bundle) }
+        program:dispatch(Msg.received_events(t.result("a", "x = 1", media)))
+        program:render()
+      end
+      show_bundle()
+      program:render()
+      t.eq({ "jpeg" }, conversion_inputs, "a redraw waits for the JPEG conversion")
+      assert(vim.wait(1000, function() return #nb.frame.by_id.a.output.pictures == 1 end))
+      program:render()
+      t.eq(png, nb.frame.by_id.a.output.pictures[1].png)
+
+      bundle["image/png"] = png
+      show_bundle()
+      t.eq(png, nb.frame.by_id.a.output.pictures[1].png)
+
+      has_magick, bundle["image/png"] = false, nil
+      show_bundle()
+      local span = nb.frame.by_id.a
+      t.eq({ "  plot" }, api.nvim_buf_get_lines(nb.buf, span.bottom, span.last - 1, false))
+      t.eq({ "jpeg", "webp" }, conversion_inputs, "each image is converted at most once")
+    end)
+    vim.system, vim.fn.executable, images.supported = system, executable, supported
+    assert(ok, err)
+  end,
+
   ["a notebook can be attached again after its buffer was wiped as the only buffer"] = function()
     local first = attach()
     keys("<CR>") -- with the cell editor open
