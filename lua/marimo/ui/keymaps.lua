@@ -43,7 +43,6 @@ local function help(buf, intro)
 end
 
 local local_leader_keys = { Variables = "v", Diagnostics = "e", Env = "pm" }
-local run_keys = { Run = "<C-CR>", RunNext = "<S-CR>" }
 
 local function bind_rename(nb, buf, current)
   local desc = "Rename the cell"
@@ -110,6 +109,37 @@ local function bind_minimap_toggle(nb, buf)
   vim.keymap.set("n", "<leader>mm", "<Cmd>MarimoMinimap<CR>", { buffer = buf, desc = "marimo: Toggle the minimap" })
 end
 
+--- :MarimoRun and :MarimoRunNext, and their keys. A range runs the cells on
+--- those lines, as Visual mode gives it. Otherwise the current cell runs, with
+--- the cells after it that a count adds.
+---@param nb marimo.ui.Notebook
+---@param buf integer
+---@param current fun(): string? The cell under the cursor in this view.
+---@param cells fun(first: integer, last: integer): string[] The cells on these lines of `buf`.
+---@param modes string[] Modes for the keys, besides Visual.
+local function bind_run(nb, buf, current, cells, modes)
+  for name, advance in pairs({ Run = false, RunNext = true }) do
+    local cmd, desc = "Marimo" .. name, advance and "Run cells and advance" or "Run cells"
+    api.nvim_buf_create_user_command(buf, cmd, function(args)
+      local ids = {}
+      if args.range > 0 then
+        ids = cells(args.line1, args.line2)
+      else
+        local order = nb.frame and nb.frame.order or {}
+        local index = vim.fn.index(order, current() or "") + 1
+        if index > 0 then ids = vim.list_slice(order, index, index + vim.v.count1 - 1) end
+      end
+      -- Advancing moves on from the last cell that ran, so start there.
+      local win = nb:window()
+      if advance and win and ids[1] and nb:current() ~= ids[#ids] then nb:select(ids[#ids], win) end
+      nb.program:dispatch(Msg.invoked_run_cells(ids, advance))
+    end, { range = true, desc = desc })
+    local key, opts = advance and "<S-CR>" or "<C-CR>", { buffer = buf, desc = "marimo: " .. desc }
+    vim.keymap.set(modes, key, "<Cmd>" .. cmd .. "<CR>", opts)
+    vim.keymap.set("x", key, "<Esc><Cmd>'<,'>" .. cmd .. "<CR>", opts)
+  end
+end
+
 -- The same cell operations apply to a minimap row and a notebook frame.
 -- A sidebar mapping previews its row and passes the notebook window to the action.
 ---@param nb marimo.ui.Notebook
@@ -119,15 +149,17 @@ end
 local function bind_cell_edits(nb, buf, map, current)
   local sidebar = buf ~= nb.buf
   local editor = require("marimo.ui.editor")
-  local function selected()
-    vim.cmd("normal! \27")
-    local first, last = vim.fn.line("'<"), vim.fn.line("'>")
+  local function cells(first, last)
     if sidebar then return nb.frame and vim.list_slice(nb.frame.order, first, last) or {} end
     local ids = {}
     for _, span in ipairs(nb.frame and nb.frame.spans or {}) do
       if span.header <= last and span.bottom >= first then ids[#ids + 1] = span.id end
     end
     return ids
+  end
+  local function selected()
+    vim.cmd("normal! \27")
+    return cells(vim.fn.line("'<"), vim.fn.line("'>"))
   end
 
   local function open_new(above)
@@ -169,6 +201,7 @@ local function bind_cell_edits(nb, buf, map, current)
     end, delta > 0 and "Move cells down" or "Move cells up", { "n", "x" })
   end
 
+  bind_run(nb, buf, current, cells, { "n" })
   api.nvim_buf_create_user_command(buf, "MarimoAdd", function() edits.add(nb, current(), false) end, { desc = "Add a cell below" })
   api.nvim_buf_create_user_command(buf, "MarimoDuplicate", function() edits.duplicate(nb, current()) end, { desc = "Duplicate the cell" })
 end
@@ -223,7 +256,6 @@ local function common(nb, buf, current)
     api.nvim_buf_create_user_command(buf, cmd, callback, vim.tbl_extend("force", { desc = desc }, opts or {}))
     local rhs, map_opts = "<Cmd>" .. cmd .. "<CR>", { buffer = buf, desc = "marimo: " .. desc }
     if local_leader_keys[name] then vim.keymap.set("n", "<localleader>" .. local_leader_keys[name], rhs, map_opts) end
-    if run_keys[name] then vim.keymap.set({ "n", "i" }, run_keys[name], rhs, map_opts) end
   end
   --- Run `action` with the current cell, or say there is none.
   local function on_cell(action)
@@ -237,8 +269,6 @@ local function common(nb, buf, current)
   command("Env", "Edit the running sandbox environment", function() require("marimo.env").open(nb) end)
   bind_minimap_toggle(nb, buf)
   bind_rename(nb, buf, current)
-  command("Run", "Run this cell", on_cell(function(id) program:dispatch(Msg.invoked_run_cell(id, false)) end))
-  command("RunNext", "Run and advance to the next cell", on_cell(function(id) program:dispatch(Msg.invoked_run_cell(id, true)) end))
   command("RunStale", "Run cells that need running", function() program:dispatch(Msg.invoked_run_stale()) end)
   command("RunAll", "Run all enabled cells", function() program:dispatch(Msg.invoked_run_all()) end)
   command("Stale", "List cells that need running", function() program:dispatch(Msg.invoked_stale_list()) end)
@@ -375,7 +405,9 @@ end
 ---@param buf integer
 function M.cell(nb, id, buf)
   local editor = require("marimo.ui.editor")
-  common(nb, buf, function() return id end)
+  local function current() return id end
+  common(nb, buf, current)
+  bind_run(nb, buf, current, function() return { id } end, { "n", "i" })
   local function map(mode, key, action, opts)
     vim.keymap.set(mode, key, action, vim.tbl_extend("force", opts, { buffer = buf, desc = "marimo: " .. opts.desc }))
   end

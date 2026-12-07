@@ -157,6 +157,35 @@ return {
     t.eq(false, program.stopped)
   end,
 
+  ["run keys take a count or a selection in the notebook and minimap, and Shift moves past the cells"] = function()
+    local program = attach()
+    local nb = program.ui
+    local runs = {}
+    client.request = function(_, request, reply)
+      local ids = vim.tbl_map(function(cell) return cell.id end, request.body.cells)
+      runs[#runs + 1] = ids
+      local run = { id = "run" .. #runs, state = { status = "queued" }, origin = { kind = "cells", cell_ids = ids } }
+      vim.schedule(function() reply({ ok = true, status = 200, data = run }) end)
+    end
+    local function settle()
+      vim.wait(50, function() return false end, 5)
+      vim.cmd.doautocmd("CursorMoved")
+    end
+    keys("Vj<C-CR>")
+    keys("gg2<C-CR>")
+    settle()
+    t.eq({ { { "a", "b" }, { "a", "b" } }, "n" }, { runs, vim.fn.mode() })
+    vim.cmd.MarimoMinimap()
+    keys("<C-w>lgg")
+    settle()
+    keys("<S-CR>")
+    settle()
+    t.eq({ { "a" }, "b", 2 }, { runs[3], nb.selected, vim.fn.line(".") })
+    keys("ggVj<S-CR>")
+    settle()
+    t.eq({ { "a", "b" }, "c", 3, nb.minimap.win }, { runs[4], nb.selected, vim.fn.line("."), api.nvim_get_current_win() })
+  end,
+
   ["the minimap opens beside the cursor and keeps its graph mode through motions"] = function()
     local nb = attach().ui
     local parent = api.nvim_get_current_win()
@@ -317,12 +346,13 @@ return {
     keys("<CR>")
     local cell = help()
     assert(cell:find(":MarimoNotebook", 1, true))
-    assert(cell:match("Run this cell%s+:MarimoRun"))
+    assert(cell:match("Run cells%s+:MarimoRun"))
     assert(cell:match("Down a notebook line%s+j"))
     assert(not cell:find(":MarimoAdd", 1, true))
     keys("<leader>mm<C-w>l")
     local sidebar = help()
     assert(sidebar:find(":MarimoMinimap", 1, true))
+    assert(sidebar:match("Run cells%s+:MarimoRun"))
     assert(sidebar:match("Return to the previewed cell%s+f"))
   end,
 
@@ -806,7 +836,7 @@ return {
       client.request = function(_, request, reply)
         if request.op == "runtime.run" then reply({ ok = false, problem = { type = "urn:marimo:problem:no-runtime" } }) end
       end
-      program:dispatch(Msg.invoked_run_cell("b", false))
+      program:dispatch(Msg.invoked_run_cells({ "b" }, false))
       local starting = runtime_event("starting", "Preparing the environment")
       program:dispatch(starting)
       program:dispatch(starting)
