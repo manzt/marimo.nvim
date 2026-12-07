@@ -752,7 +752,7 @@ return {
     assert(ok, err)
   end,
 
-  ["the stock statusline follows the kernel in the notebook and cell editor"] = function()
+  ["the kernel status stays at the bottom of the notebook while editing cells"] = function()
     local program = attach()
     local parent = api.nvim_get_current_win()
     local function line(win)
@@ -765,18 +765,19 @@ return {
     shows(parent, "○ No kernel")
     keys("<CR>")
     local cell = api.nvim_get_current_win()
-    shows(cell, "○ No kernel")
+    t.eq(0, vim.fn.getwininfo(cell)[1].status_height)
+    keys("j")
+    t.eq(program.ui.editors.b.buf, api.nvim_win_get_buf(cell))
+    t.eq(0, vim.fn.getwininfo(cell)[1].status_height)
     program:dispatch(runtime_event("ready"))
     program:render()
     shows(parent, "● Ready")
-    shows(cell, "● Ready")
     program:dispatch(Msg.received_events({ t.event("runtime", { id = "r1", state = { status = "ended", outcome = { kind = "stopped" } } }) }))
     program:render()
-    shows(cell, "○ No kernel")
+    shows(parent, "○ No kernel")
     program:dispatch(Msg.lost_connection())
     program:render()
     shows(parent, "… Reconnecting")
-    shows(cell, "… Reconnecting")
     keys("<Esc>")
     vim.cmd("split")
     shows(api.nvim_get_current_win(), "… Reconnecting")
@@ -785,15 +786,34 @@ return {
     shows(parent, "… Reconnecting")
   end,
 
+  ["a focused cell supplies the global statusline without adding a row"] = function()
+    local original = vim.o.laststatus
+    local ok, err = pcall(function()
+      vim.o.laststatus = 3
+      attach()
+      keys("<CR>")
+      local cell = api.nvim_get_current_win()
+      local line = api.nvim_eval_statusline(vim.wo[cell].statusline, { winid = cell }).str
+      assert(line:find("demo.py ○ No kernel", 1, true), line)
+      t.eq(0, vim.fn.getwininfo(cell)[1].status_height)
+      vim.o.laststatus = 2
+      t.eq(0, vim.fn.getwininfo(cell)[1].status_height)
+    end)
+    vim.o.laststatus = original
+    assert(ok, err)
+  end,
+
   ["a custom statusline can display the kernel state with its own layout"] = function()
     local original = vim.go.statusline
     local custom = "CUSTOM%=%{get(b:, 'marimo_kernel_status', '')}"
     vim.go.statusline = custom
     local ok, err = pcall(function()
       local program = attach()
+      local parent = api.nvim_get_current_win()
       keys("<CR>")
-      t.eq(custom, vim.wo.statusline)
-      local function line() return api.nvim_eval_statusline(vim.wo.statusline, { maxwidth = 30 }).str end
+      t.eq(0, vim.fn.getwininfo(api.nvim_get_current_win())[1].status_height)
+      t.eq(custom, vim.wo[parent].statusline)
+      local function line() return api.nvim_eval_statusline(custom, { winid = parent, maxwidth = 30 }).str end
       assert(line():find("○ No kernel", 1, true), line())
       program:dispatch(runtime_event("ready"))
       program:render()
