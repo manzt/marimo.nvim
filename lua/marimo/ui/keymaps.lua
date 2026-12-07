@@ -332,26 +332,41 @@ function M.notebook(nb, group)
   api.nvim_buf_create_user_command(buf, "MarimoEdit", function() editor.open(nb, current()) end, { desc = "Edit the selected cell" })
   map("<CR>", "<Cmd>MarimoEdit<CR>", "Edit the cell")
 
+  local function cell_index()
+    local row = vim.fn.line(".")
+    local _, index = nb:at(row)
+    if index and row == vim.fn.line("$") then return #nb.frame.spans + 1 end
+    return index
+  end
+
+  local function open_line(below)
+    local index = cell_index()
+    if not index then return end
+    local target = below and index + vim.v.count1 - 1 or index - vim.v.count1
+    local span = nb.frame.spans[target]
+    local win = span and editor.open(nb, span.id)
+    if not win then return end
+    local last = api.nvim_buf_line_count(0)
+    if last == 1 and api.nvim_get_current_line() == "" then return vim.cmd.startinsert() end
+    api.nvim_win_set_cursor(win, { below and 1 or last, 0 })
+    -- Run the native open-line command before any pending typing, with cell indentation and undo.
+    api.nvim_feedkeys(below and "O" or "o", "ni", false)
+  end
+  map("o", function() open_line(true) end, "Open a new first line in this cell")
+  map("O", function() open_line(false) end, "Open a new last line in the cell above")
+
   local function below_last_output() vim.cmd("normal! Gzb") end
-  for key, delta in pairs({ j = 1, k = -1, ["]c"] = 1, ["[c"] = -1, o = 1, O = -1 }) do
-    local edit = key == "o" or key == "O"
-    local desc = edit and (delta > 0 and "Edit the cell below" or "Edit the cell above") or "Select a cell"
+  for key, delta in pairs({ j = 1, k = -1, ["]c"] = 1, ["[c"] = -1 }) do
     map(key, function()
-      local row = vim.fn.line(".")
-      local _, index = nb:at(row)
+      local index = cell_index()
       if not index then return end
       local spans = nb.frame.spans
-      if row == vim.fn.line("$") then
-        if delta > 0 then return end
-        index = #spans + 1
-      end
+      if index > #spans and delta > 0 then return end
       local target = index + delta * vim.v.count1
-      if edit and not spans[target] then return end
       if key == "j" and target > #spans then return below_last_output() end
       local id = spans[math.max(1, math.min(target, #spans))].id
       nb:select(id, api.nvim_get_current_win())
-      if edit then editor.open(nb, id, true) end
-    end, desc)
+    end, "Select a cell")
   end
   vim.keymap.set("n", "<Down>", "j", { buffer = buf, remap = true, desc = "marimo: Next cell or output line (j)" })
   vim.keymap.set("n", "<Up>", "k", { buffer = buf, remap = true, desc = "marimo: Previous cell or output line (k)" })
