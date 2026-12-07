@@ -892,6 +892,43 @@ return {
     t.eq(nil, api.nvim_get_commands({}).MarimoStart)
   end,
 
+  ["cancel targets the run shown for the selected cell across views and redraws"] = function()
+    local program = attach()
+    local nb = program.ui
+    local function run(id, cell, state)
+      return t.event("run", { id = id, runtime_id = "r1", origin = { kind = "cells", cell_ids = { cell } }, state = state })
+    end
+    program:dispatch(Msg.received_events({
+      run("first", "a", { status = "running" }), run("second", "b", { status = "queued" }),
+    }))
+    program:render()
+    local targets = {}
+    client.request = function(_, request, reply)
+      t.eq("runtime.cancel", request.op)
+      t.eq(nil, request.body)
+      targets[#targets + 1] = request.params.run_id
+      reply({ ok = true })
+    end
+    nb:select("b", nb:window())
+    vim.cmd.MarimoCancel()
+    program:render()
+    t.eq("second", nb.frame.cells.b.pending_run_id, "the acknowledgement leaves the outcome to the stream")
+
+    keys("<CR>")
+    program:dispatch(Msg.received_events({
+      run("second", "b", { status = "completed", outcome = { kind = "cancelled" } }),
+      run("successor", "b", { status = "queued" }),
+    }))
+    vim.cmd.MarimoCancel() -- the cell editor still shows the previous frame
+    program:render()
+    t.eq("successor", nb.frame.cells.b.pending_run_id)
+    keys("<Esc>")
+    vim.cmd.MarimoMinimap()
+    keys("<C-w>lgg")
+    vim.cmd.MarimoCancel()
+    t.eq({ "second", "second", "first" }, targets)
+  end,
+
   ["kernel startup updates one Neovim progress message and leaves cell headers clear"] = function()
     local program = attach()
     local nb = program.ui

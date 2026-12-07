@@ -69,12 +69,32 @@ return {
     t.eq({ c3 = "previous runtime", k7f2 = "not run" }, reasons(r))
   end,
 
-  ["queued work is pending and has no reason to run"] = function()
+  ["a cell awaiting an execution belongs to its first queued run"] = function()
     local r = records()
-    r.run.run1 = { id = "run1", state = { status = "queued" }, origin = { kind = "cells", cell_ids = { "k7f2" } } }
+    local origin = { kind = "cells", cell_ids = { "k7f2" } }
+    r.run.first = { id = "first", created_at = "1", state = { status = "queued" }, origin = origin }
+    r.run.next = { id = "next", created_at = "2", state = { status = "queued" }, origin = origin }
     local result = freshness.index(r).k7f2
-    t.eq({ true, "queued" }, { result.pending, result.state })
+    t.eq({ true, "queued", "first" }, { result.pending, result.state, result.pending_run_id })
     t.eq(nil, freshness.run_reason(result, "y = x * 3"))
+    r.run.first.state = { status = "completed", outcome = { kind = "cancelled" } }
+    t.eq("next", freshness.index(r).k7f2.pending_run_id)
+  end,
+
+  ["a running execution keeps its owner when the cell is queued again"] = function()
+    local r = records()
+    local active = execution("e14", "c3", {})
+    active.run_id, active.state = "reactive", { status = "running" }
+    local queued = execution("e15", "c3", {})
+    queued.run_id, queued.state = "next", { status = "queued" }
+    r.execution.e14, r.execution.e15 = active, queued
+    r.run.later = { id = "later", state = { status = "queued" }, origin = { kind = "cells", cell_ids = { "c3" } } }
+    local result = freshness.index(r).c3
+    t.eq({ "running", "reactive" }, { result.state, result.pending_run_id })
+    active.run_id = nil
+    t.eq(nil, freshness.index(r).c3.pending_run_id, "work without a run cannot name a successor for cancellation")
+    active.state = { status = "completed", outcome = { kind = "succeeded" } }
+    t.eq("next", freshness.index(r).c3.pending_run_id)
   end,
 
   ["a cell with no result from this runtime waits for its first run, whatever is typed"] = function()

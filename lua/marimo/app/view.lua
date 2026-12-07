@@ -27,6 +27,7 @@ local M = {}
 ---@class marimo.CellView
 ---@field name string The cell's name as reported by the host.
 ---@field running_since? number Start of the current execution in Unix seconds.
+---@field pending_run_id? marimo.protocol.RunId Run shown as queued or running for this cell.
 ---@field elapsed? number Duration of the last completed execution in seconds.
 ---@field lines string[] Cell source.
 ---@field sign? { [1]: string, [2]: string } Gutter text and highlight.
@@ -335,6 +336,7 @@ function M.view(model)
       name = cell.name,
       lines = source,
       running_since = model.phase == "live" and result.state == "running" and started or nil,
+      pending_run_id = result.pending_run_id,
       elapsed = not result.pending and not waiting[id] and started and ended and ended >= started and ended - started or nil,
       sign = (not failure or result.pending or waiting[id]) and (waiting[id] and state ~= "conflict" and signs.queued or signs[state]) or nil,
       waiting = waiting[id],
