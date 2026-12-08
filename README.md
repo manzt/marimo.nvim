@@ -22,9 +22,7 @@ Requires Neovim 0.12+ and marimo 0.26+.
 
 To display images inline, use a terminal that supports the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/).
 PNG works directly. For JPEG and WebP, install ImageMagick 7 on the machine
-running Neovim and put `magick` on its `PATH`. Animated WebP displays its first
-frame. If a cell offers a JPEG and a plain text version, the notebook shows
-the text when it can't display the image.
+running Neovim and put `magick` on its `PATH`.
 
 ```lua
 -- lazy.nvim
