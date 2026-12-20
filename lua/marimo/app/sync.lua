@@ -76,11 +76,12 @@ end
 
 --- A cell can change or disappear before its document event arrives.
 ---@param model marimo.Model
----@param problem marimo.protocol.PreconditionFailedProblem
-function M.apply_precondition(model, problem)
-  update_document(model, problem.document)
-  local cell = problem.cell
-  local current = cell and model.records.cell[cell.id]
+---@param doc marimo.protocol.Document
+---@param cell marimo.protocol.Cell?
+function M.apply_precondition(model, doc, cell)
+  update_document(model, doc)
+  if not cell then return end
+  local current = model.records.cell[cell.id]
   if current and cell.version >= current.version then model.records.cell[cell.id] = cell end
 end
 
@@ -123,7 +124,7 @@ function M.got_edit_reply(model, msg)
   end
   local problem = result.problem or {}
   if problem.document then
-    M.apply_precondition(model, problem)
+    M.apply_precondition(model, problem.document, problem.cell)
     local _, conflicted = drafts.reconcile(model)
     -- Send again unless that would repeat the refused request, every cell
     -- going out against the version it went out against before. Otherwise

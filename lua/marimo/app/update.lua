@@ -566,7 +566,7 @@ function handlers.got_restructure_reply(model, msg)
   -- now, so the same change is worked out against that, once.
   local problem = msg.result.problem or {}
   if problem.document and msg.attempt < 2 then
-    sync.apply_precondition(model, problem)
+    sync.apply_precondition(model, problem.document, problem.cell)
     -- Nothing left to do means another client had already made the change.
     return perform(model, msg.steps, msg.onto, msg.attempt + 1) or {}
   end
