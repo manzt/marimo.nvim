@@ -601,16 +601,18 @@ return {
     t.eq(true, model.sync.want_save, "the save still follows")
   end,
 
-  ["a refusal that arrives after the event it was refused for is answered with the merge"] = function()
+  ["a late refusal keeps the newer cell that the draft was merged with"] = function()
     local model = t.live()
     update(model, Msg.opened_editor("b"))
     update(model, Msg.changed_draft("b", "y = x + 1\ny  # mine"))
     local request = update(model, Msg.paused_editing())[1]
-    -- Another client changes another line of the cell, and the event outruns our refusal.
-    local now = t.cell("b", "y = x + 2\ny", 2)
-    update(model, Msg.received_events({ t.event("cell", now), t.event("document", t.document({ "a", "b" }, 2, false)) }))
-    local again = update(model, request.reply(problem("precondition-failed", { document = t.document({ "a", "b" }, 2, false), cell = now, index = 0 })))[1]
-    t.eq({ "b-2", "y = x + 2\ny  # mine" }, { again.body.changes[1].base_etag, again.body.changes[1].cell.code })
+    local stale = problem("precondition-failed", { document = t.document({ "a", "b" }, 2), cell = t.cell("b", "y = x + 2\ny", 2) })
+    local latest = t.cell("b", "y = x + 3\ny", 3)
+    update(model, Msg.received_events({ t.event("cell", latest), t.event("document", t.document({ "a", "b" }, 3)) }))
+
+    local retry = update(model, request.reply(stale))[1].body.changes[1]
+    t.eq(latest, model.records.cell.b)
+    t.eq({ "b-3", "y = x + 3\ny  # mine" }, { retry.base_etag, retry.cell.code })
     t.eq("sending", model.sync.state)
   end,
 
@@ -630,11 +632,13 @@ return {
 
   ["a cell removed and put back as it was leaves its draft nothing to settle"] = function()
     local model = t.live()
-    update(model, Msg.opened_editor("a"))
-    update(model, Msg.changed_draft("a", "x = 1  # mine"))
-    update(model, Msg.received_events({ { name = "cell.removed", data = { id = "a" } }, t.event("document", t.document({ "b" }, 2)) }))
+    local request = edit(model, "x = 1  # mine")
+    local stale = problem("precondition-failed", { document = t.document({ "a", "b" }, 2), cell = t.cell("a", "x = 2", 2) })
+    update(model, Msg.received_events({ { name = "cell.removed", data = { id = "a" } }, t.event("document", t.document({ "b" }, 3)) }))
+    update(model, request.reply(stale))
+    t.eq(nil, model.records.cell.a, "a late refusal cannot bring back a deleted cell")
     t.eq({ true, true }, { model.drafts.a.orphan, model.drafts.a.conflict })
-    update(model, Msg.received_events({ t.event("cell", t.cell("a", "x = 1", 1)), t.event("document", t.document({ "a", "b" }, 3)) }))
+    update(model, Msg.received_events({ t.event("cell", t.cell("a", "x = 1", 1)), t.event("document", t.document({ "a", "b" }, 4)) }))
     t.eq({ false, false }, { model.drafts.a.orphan, model.drafts.a.conflict })
     t.eq("x = 1  # mine", update(model, Msg.paused_editing())[1].body.changes[1].cell.code)
   end,
@@ -773,7 +777,9 @@ return {
 
     model = t.live()
     request = update(model, Msg.invoked_rename_cell("a", "_", "load_data"))[1]
-    newer.name = "other_name"
+    local renamed = t.cell("a", "x = 3", 3)
+    renamed.name = "other_name"
+    update(model, Msg.received_events({ t.event("cell", renamed) }))
     t.eq({ "notify" }, kinds(update(model, request.reply(stale))))
     t.eq(0, #model.undo)
   end,
