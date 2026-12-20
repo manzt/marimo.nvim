@@ -102,7 +102,13 @@ function M.draw(nb)
     for i, id in ipairs(order) do
       local cell = frame.cells[id]
       labels[i] = cell_label(cell, dependencies and dependencies[id])
-      errors[i] = cell.accent == "error" or vim.iter(cell.diagnostics):any(function(d) return d.severity == "error" end)
+      errors[i] = cell.accent == "error"
+      for _, diagnostic in ipairs(cell.diagnostics) do
+        if diagnostic.severity == "error" then
+          errors[i] = true
+          break
+        end
+      end
     end
   end
   local title = " Minimap"

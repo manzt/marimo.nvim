@@ -545,9 +545,7 @@ end
 function handlers.got_restructure_reply(model, msg)
   model.restructuring = math.max(0, model.restructuring - 1)
   if msg.result.ok then
-    local doc = msg.result.data.document
-    if doc and (not model.doc or doc.version >= model.doc.version) then model.doc = doc end
-    model.sync.unsaved = model.doc ~= nil and model.doc.etag ~= model.doc.saved_etag -- ours to save, like an edit
+    sync.accept_document(model, msg.result.data.document)
     return {}
   end
   -- It did not happen: forget how to undo it, and give back the drafts of
@@ -568,8 +566,7 @@ function handlers.got_restructure_reply(model, msg)
   -- now, so the same change is worked out against that, once.
   local problem = msg.result.problem or {}
   if problem.document and msg.attempt < 2 then
-    if not model.doc or problem.document.version >= model.doc.version then model.doc = problem.document end
-    if problem.cell then model.records.cell[problem.cell.id] = problem.cell end
+    sync.apply_precondition(model, problem.document, problem.cell)
     -- Nothing left to do means another client had already made the change.
     return perform(model, msg.steps, msg.onto, msg.attempt + 1) or {}
   end

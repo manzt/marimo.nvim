@@ -60,13 +60,38 @@ function M.flush(model, persist)
   return { Cmd.request("notebook.edit", reply, { body = { changes = changes } }) }
 end
 
+--- The stream can advance past a reply before it arrives.
+---@param model marimo.Model
+---@param doc marimo.protocol.Document
+local function update_document(model, doc)
+  if not model.doc or doc.version >= model.doc.version then model.doc = doc end
+end
+
+---@param model marimo.Model
+---@param doc marimo.protocol.Document
+function M.accept_document(model, doc)
+  update_document(model, doc)
+  model.sync.unsaved = model.doc.etag ~= model.doc.saved_etag
+end
+
+--- A cell can change or disappear before its document event arrives.
+---@param model marimo.Model
+---@param doc marimo.protocol.Document
+---@param cell marimo.protocol.Cell?
+function M.apply_precondition(model, doc, cell)
+  update_document(model, doc)
+  if not cell then return end
+  local current = model.records.cell[cell.id]
+  if current and cell.version >= current.version then model.records.cell[cell.id] = cell end
+end
+
 --- The host accepted an edit. Its reply carries versions, not source; the
 --- source is what was sent.
 ---@param model marimo.Model
 ---@param data marimo.protocol.EditResponse
 ---@param sent table<string, string>
 local function accept(model, data, sent)
-  for id, version in pairs(data.cells or {}) do
+  for id, version in pairs(data.cells) do
     local cell = model.records.cell[id]
     if version and cell and sent[id] and version.version >= cell.version then
       cell = vim.tbl_extend("force", cell, version, { code = sent[id] })
@@ -77,7 +102,7 @@ local function accept(model, data, sent)
       end
     end
   end
-  if not model.doc or data.document.version >= model.doc.version then model.doc = data.document end
+  M.accept_document(model, data.document)
 end
 
 ---@param model marimo.Model
@@ -88,7 +113,6 @@ function M.got_edit_reply(model, msg)
   sync.state, sync.sending = "idle", nil
   if result.ok then
     accept(model, result.data, msg.sent)
-    sync.unsaved = model.doc.etag ~= model.doc.saved_etag
     drafts.reconcile(model)
     if Model.unsent(model) then
       -- Typing continued while the request was in flight. Send again if a
@@ -100,9 +124,7 @@ function M.got_edit_reply(model, msg)
   end
   local problem = result.problem or {}
   if problem.document then
-    -- A stale precondition carries the document and cell as they now are.
-    if problem.document.version >= (model.doc and model.doc.version or 0) then model.doc = problem.document end
-    if problem.cell then model.records.cell[problem.cell.id] = problem.cell end
+    M.apply_precondition(model, problem.document, problem.cell)
     local _, conflicted = drafts.reconcile(model)
     -- Send again unless that would repeat the refused request, every cell
     -- going out against the version it went out against before. Otherwise
@@ -129,9 +151,7 @@ function M.got_save_reply(model, msg)
   local sync, result = model.sync, msg.result
   sync.saving = false
   if not result.ok then return { Cmd.notify(result.message or "Save failed", "warn") } end
-  local doc = result.data.document
-  if doc and (not model.doc or doc.version >= model.doc.version) then model.doc = doc end
-  sync.unsaved = model.doc.etag ~= model.doc.saved_etag
+  M.accept_document(model, result.data.document)
   return {}
 end
 
